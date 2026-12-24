@@ -57,9 +57,10 @@ export async function requireLogin(): Promise<SiteLogin> {
 /**
  * Saves the connection only when the site has accepted the login. The new password is stored beside the old one, then one write of the
  * settings switches to the new connection, then the old password is removed. A
- * failure before the switch leaves the old connection as it was.
+ * failure before the switch leaves the old connection as it was. With `expected`,
+ * it saves only while the saved connection is still that one, or still none.
  */
-export async function connectSite(input: SiteLogin): Promise<void> {
+export async function connectSite(input: SiteLogin, expected?: SavedSite | null): Promise<void> {
   const siteUrl = normalizeSiteUrl(input.siteUrl);
   const userName = input.userName.trim();
   const password = input.password.trim();
@@ -73,6 +74,7 @@ export async function connectSite(input: SiteLogin): Promise<void> {
   try {
     await secrets.set(passwordKey(version), password);
     old = await readSavedSite();
+    if (expected !== undefined && old?.version !== expected?.version) throw new NovamiraError("connection-changed");
     await settings.set<SavedSite>(CONNECTION_KEY, { siteUrl, userName, version });
   } catch (error) {
     // The host can fail after it has stored the value, so the settings decide.

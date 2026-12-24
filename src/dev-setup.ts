@@ -40,22 +40,40 @@ export async function runDevSetup({ helpers }: ExtensionDevSetupContext): Promis
       return { status: "already-wired", siteUrl };
     } catch (error) {
       const code = failureCode(error);
-      // Only a password that is refused or gone is replaced.
+      // Only a password that is refused or gone is replaced, and only for the same user.
       if (code !== "wrong-password" && code !== "connection-changed") return skipped(FAILURE_TEXTS[code]);
+      if (saved.userName !== userName) {
+        return skipped("the saved connection of another WordPress user does not work; it stays, connect again on the setup page");
+      }
     }
   }
 
-  const created = helpers.dockerExecCapture(containerName, [
-    ...["runuser", "-u", "www-data", "--", "wp", "--path=/var/www/html"],
-    ...["user", "application-password", "create", userName, "Cinatra development", "--porcelain"],
-  ]);
+  const applicationPassword = (...args: string[]) =>
+    helpers.dockerExecCapture(containerName, [
+      ...["runuser", "-u", "www-data", "--", "wp", "--path=/var/www/html"],
+      ...["user", "application-password", ...args],
+    ]);
+  // A name of its own finds this password again, so that one nobody uses is removed.
+  const name = `Cinatra development ${crypto.randomUUID()}`;
+  const removeUnused = (reason: string) => {
+    const { out } = applicationPassword("list", userName, `--name=${name}`, "--field=uuid");
+    const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/m.exec(out)?.[0];
+    const removed = uuid !== undefined && applicationPassword("delete", userName, uuid).code === 0;
+    return removed ? reason : `${reason} Remove the application password "${name}" in WordPress if it is there.`;
+  };
+
+  const created = applicationPassword("create", userName, name, "--porcelain");
   // The output can also hold notices of PHP.
   const password = /^[A-Za-z0-9]{24}$/m.exec(created.out)?.[0];
-  if (created.code !== 0 || !password) return { status: "error", reason: "WordPress made no application password" };
+  if (created.code !== 0 || !password) {
+    return { status: "error", reason: removeUnused("WordPress gave no application password.") };
+  }
   try {
-    await connectSite({ siteUrl, userName, password });
+    await connectSite({ siteUrl, userName, password }, saved);
     return { status: "created", siteUrl };
   } catch (error) {
-    return { status: "error", reason: FAILURE_TEXTS[failureCode(error)] };
+    const code = failureCode(error);
+    if (code === "connection-changed") return skipped(removeUnused("The connection was changed meanwhile; it stays."));
+    return { status: "error", reason: removeUnused(FAILURE_TEXTS[code]) };
   }
 }
