@@ -1,16 +1,22 @@
 # Novamira
 
-The Cinatra connector for WordPress sites with the Novamira plugin. Novamira offers the functions of a site as abilities.
+Connects Cinatra to a WordPress site through the Novamira plugin. Novamira offers the functions of the site as abilities.
 
-**Status**: this version is the frame of the package. It registers no tools, has no setup page and connects to nothing. The connection to a site comes next, then the tools that read through its abilities.
+**Status**: this version saves the connection to a site. It has no tools yet; the ones that read through the abilities of the site come next.
+
+**Install**: add the connector from the Cinatra marketplace on your Extensions page. The WordPress site needs the Novamira plugin with its abilities switched on. The connector is built against Novamira 2.0.5.
+
+**Configuration**: on the setup page, enter the site address, the user name of an administrator who may manage Novamira, and an application password of that user. The connection is saved only after the site has accepted the login. The password is stored encrypted and never shown again. An organization connects one site. The address must start with https, except for a site on the machine that Cinatra runs on. The permalinks of the site must not be set to Plain.
+
+**When a connect fails**: the setup page names the reason, for example a refused password, an address without Novamira, abilities that are switched off, or a site that does not answer within 30 seconds.
 
 **Development**: run `npm install` and then `npm test`. The tests do not use the network.
 
 ## Works with
 
-- WordPress sites with the Novamira plugin, once the connection is added
+- WordPress sites with the Novamira plugin
 
 ## Capabilities
 
-- Installs as the connector for Novamira; it registers no tools yet
-- Requests no host ports and contacts no site yet
+- Connect one WordPress site for the organization, and check or remove the connection
+- Name the reason when a site does not accept the connection
