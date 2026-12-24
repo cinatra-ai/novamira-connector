@@ -11,10 +11,10 @@ export function redirect(url: string): never {
 
 const box = (tag: string) =>
   function Box({ children, ...props }: Record<string, unknown> & { children?: React.ReactNode }) {
-    const { type, name, required, defaultValue, onChange, disabled } = props as React.InputHTMLAttributes<HTMLInputElement>;
+    const { type, name, required, defaultValue, onChange, disabled, onClick } = props as React.ComponentProps<"input">;
     return tag === "input"
       ? <input {...{ type, name, required, defaultValue, onChange }} />
-      : React.createElement(tag, tag === "button" ? { type, disabled } : {}, children);
+      : React.createElement(tag, tag === "button" ? { type, disabled, onClick } : {}, children);
   };
 
 export const Button = box("button");

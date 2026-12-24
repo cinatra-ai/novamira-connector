@@ -1,21 +1,27 @@
+import { requireExtensionAction } from "@cinatra-ai/sdk-extensions";
 import { ConnectorSetupColumns } from "@cinatra-ai/sdk-ui/connector-setup-columns";
 import { ConnectorSetupPage } from "@cinatra-ai/sdk-ui/connector-setup-page";
 import { SearchParamToast } from "@cinatra-ai/sdk-ui/search-param-toast";
 import { Tabs, TabsContent, TabsListRow, TabsTrigger } from "@cinatra-ai/sdk-ui/tabs";
 import { checkNovamiraAction, connectNovamiraAction, disconnectNovamiraAction } from "./actions";
-import { readSavedSite, type SavedSite } from "./connection";
+import { hasPassword, PACKAGE_NAME, readSavedSite, type SavedSite } from "./connection";
 import { ConnectForm, ConnectionStatusPanel, DisconnectButton } from "./setup-client";
 import { SETUP_TOASTS } from "./setup-flash";
 
 export default async function NovamiraSetupPage() {
+  // The host opens this page to a person who may only read. Nothing of the
+  // connection is read or shown before the host has allowed more than that.
+  await requireExtensionAction(PACKAGE_NAME, "manage");
+
   let site: SavedSite | null = null;
+  let connected = false;
   let loadError = false;
   try {
     site = await readSavedSite();
+    connected = site !== null && (await hasPassword(site));
   } catch {
     loadError = true;
   }
-  const connected = site !== null;
 
   return (
     <ConnectorSetupPage
@@ -36,7 +42,7 @@ export default async function NovamiraSetupPage() {
           {/* The key starts the fields and the status again after each connect
               and disconnect, which also empties the password field. */}
           <ConnectorSetupColumns
-            key={site?.version ?? "none"}
+            key={`${site?.version} ${connected}`}
             conformanceId="connector-setup"
             state={loadError ? "error" : "ready"}
             errorLabel="Could not load the Novamira connection. Refresh the page to try again."
@@ -47,7 +53,7 @@ export default async function NovamiraSetupPage() {
                 connected={connected}
                 connectAction={connectNovamiraAction}
               >
-                <DisconnectButton connected={connected} disconnectAction={disconnectNovamiraAction} />
+                <DisconnectButton saved={site !== null} disconnectAction={disconnectNovamiraAction} />
               </ConnectForm>
             }
             aside={<ConnectionStatusPanel connected={connected} checkAction={checkNovamiraAction} />}

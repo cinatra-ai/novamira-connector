@@ -7,12 +7,15 @@ import { getNovamiraDeps } from "./deps";
 import { NovamiraError } from "./failures";
 import { verifyLogin, type SiteLogin } from "./site";
 
+export const PACKAGE_NAME = "@cinatra-ai/novamira-connector";
+
 const CONNECTION_KEY = "connection";
 const passwordKey = (version: string) => `application-password:${version}`;
 
 export type SavedSite = { siteUrl: string; userName: string; version: string };
 
-const REST_ROUTE = /\/wp-json(\/.*)?$/;
+// What a person may copy along with the address: the login, the admin area or the endpoint.
+const WORDPRESS_ROUTE = /\/(wp-login\.php|(wp-admin|wp-json)(\/.*)?)$/;
 
 /** This machine. Any other name can resolve to a public address, so it needs https. */
 function isLoopback(hostname: string): boolean {
@@ -30,11 +33,16 @@ export function normalizeSiteUrl(input: string): string {
   }
   const secure = url.protocol === "https:" || (url.protocol === "http:" && isLoopback(url.hostname));
   if (!secure || url.username || url.password) throw new NovamiraError("invalid-address");
-  return url.origin + url.pathname.replace(REST_ROUTE, "").replace(/\/+$/, "");
+  return url.origin + url.pathname.replace(WORDPRESS_ROUTE, "").replace(/\/+$/, "");
 }
 
 export async function readSavedSite(): Promise<SavedSite | null> {
   return getNovamiraDeps().settings.get<SavedSite>(CONNECTION_KEY);
+}
+
+/** Whether the password of a saved site is still there. A disconnect that failed halfway can leave the address alone. */
+export async function hasPassword(site: SavedSite): Promise<boolean> {
+  return (await getNovamiraDeps().secrets.get(passwordKey(site.version))) !== null;
 }
 
 /** The saved login. Throws when none is saved or its own password is gone. */

@@ -18,6 +18,10 @@ let stored: Map<string, unknown>;
 /** Which writes the host refuses, before or after it has done them. */
 let fails: (write: string) => boolean;
 let failsAfter: (write: string) => boolean;
+/** Every read of the connector from the host. */
+let reads: string[];
+/** Runs once before the settings are written. */
+let beforeSettingsSet: (() => Promise<void>) | null;
 /** Runs once between the reading of the address and of the password. */
 let beforeSecret: (() => Promise<void>) | null;
 /** Runs once before the removal of a password. */
@@ -34,11 +38,14 @@ function write(entry: string, change: () => void) {
 
 const store = (port: string) => ({
   get: async (key: string) => {
+    reads.push(`${port}:${key}`);
     if (port === "secrets") await beforeSecret?.();
     return stored.get(`${port}:${key}`) ?? null;
   },
-  set: async (key: string, value: unknown) =>
-    write(`set ${port}:${key}`, () => stored.set(`${port}:${key}`, value)),
+  set: async (key: string, value: unknown) => {
+    if (port === "settings") await beforeSettingsSet?.();
+    write(`set ${port}:${key}`, () => stored.set(`${port}:${key}`, value));
+  },
   delete: async (key: string) => {
     if (port === "secrets") await beforeSecretDelete?.();
     write(`delete ${port}:${key}`, () => stored.delete(`${port}:${key}`));
@@ -55,6 +62,8 @@ function form(values: Record<string, string> = {}): FormData {
 beforeEach(() => {
   site = createSite();
   writes = [];
+  reads = [];
+  beforeSettingsSet = null;
   stored = new Map();
   fails = () => false;
   failsAfter = () => false;
@@ -147,13 +156,15 @@ describe("connecting", () => {
   });
 
   it("keeps the address and the password of one login when two people connect at once", async () => {
-    const second = form({ siteAddress: "other.example", applicationPassword: "second" });
-    const outcomes = await Promise.allSettled([connectNovamiraAction(form()), connectNovamiraAction(second)]);
-    // The redirect of a successful connect is an error with its address.
-    expect(outcomes.map((outcome) => outcome.status === "rejected" && outcome.reason.message)).toEqual([
-      `${SETUP}?notice=connected`,
-      `${SETUP}?notice=connected`,
-    ]);
+    // The first one has stored its password; then the second one runs to its end.
+    beforeSettingsSet = async () => {
+      beforeSettingsSet = null;
+      const second = form({ siteAddress: "other.example", applicationPassword: "second" });
+      await expect(connectNovamiraAction(second)).rejects.toThrow(`${SETUP}?notice=connected`);
+      expect(saved()!.siteUrl).toBe("https://other.example");
+    };
+    await expect(connectNovamiraAction(form())).rejects.toThrow(`${SETUP}?notice=connected`);
+    expect(beforeSettingsSet).toBeNull();
     const { siteUrl, version } = saved()!;
     expect([
       ["https://site.example", PASSWORD],
@@ -185,6 +196,10 @@ describe("the site address", () => {
     ["site.example", "https://site.example"],
     [" https://site.example/blog/ ", "https://site.example/blog"],
     ["https://site.example/wp-json/mcp/novamira", "https://site.example"],
+    ["https://site.example/wp-admin/", "https://site.example"],
+    ["https://site.example/blog/wp-admin/options-general.php?page=novamira", "https://site.example/blog"],
+    ["https://site.example/wp-login.php?redirect_to=x", "https://site.example"],
+    ["https://site.example/wp-administration", "https://site.example/wp-administration"],
     ["http://localhost:8080", "http://localhost:8080"],
     ["http://novamira.localhost", "http://novamira.localhost"],
     ["http://127.0.0.2:8080", "http://127.0.0.2:8080"],
@@ -294,6 +309,33 @@ describe("the setup page", () => {
     expect(page).toContain('value="admin"');
     expect(page).toContain('type="password"');
     expect(page).not.toContain(PASSWORD);
+  });
+
+  it("reads and shows nothing for a person who may only read", async () => {
+    await connectNovamiraAction(form()).catch(() => undefined);
+    reads = [];
+    vi.mocked(requireExtensionAction)
+      .mockReset()
+      .mockImplementation(async (_packageId, mode) => {
+        // The host refuses with a redirect to its own page.
+        if (mode === "manage") throw new Error("redirect:/not-authorized");
+      });
+    await expect(render()).rejects.toThrow("redirect:/not-authorized");
+    expect(vi.mocked(requireExtensionAction).mock.calls).toEqual([["@cinatra-ai/novamira-connector", "manage"]]);
+    expect(reads).toEqual([]);
+  });
+
+  it.each([
+    ["delete secrets:", "connected"],
+    ["delete settings:", "disconnected"],
+  ])("shows what is still stored after a disconnect that failed at %s", async (entry, status) => {
+    await connectNovamiraAction(form()).catch(() => undefined);
+    fails = (write) => write.startsWith(entry);
+    await disconnectNovamiraAction().catch(() => undefined);
+    const page = await render();
+    expect(page).toContain(`data-status="${status}"`);
+    // The rest can be removed with another disconnect: the button on the page and the one in its dialog.
+    expect(page.match(/<button type="button">(<svg.*?<\/svg>)?Disconnect<\/button>/g)).toHaveLength(2);
   });
 
   it("shows a text when the saved connection cannot be read", async () => {

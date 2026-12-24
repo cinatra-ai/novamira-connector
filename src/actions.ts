@@ -6,10 +6,9 @@
 
 import { redirect } from "next/navigation";
 import { requireExtensionAction } from "@cinatra-ai/sdk-extensions";
-import { checkSite, connectSite, disconnectSite } from "./connection";
+import { checkSite, connectSite, disconnectSite, PACKAGE_NAME } from "./connection";
 import { failureCode, type FailureCode } from "./failures";
 
-const PACKAGE_NAME = "@cinatra-ai/novamira-connector";
 const SETUP_PATH = "/connectors/cinatra-ai/novamira-connector/setup";
 
 export type ActionOutcome = { ok: true } | { ok: false; code: FailureCode };

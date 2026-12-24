@@ -25,6 +25,7 @@ export const FAILURE_TEXTS = {
     "The site sent the request on to another address. Enter the address the site itself uses, with or without www and with the right http or https.",
   "not-json":
     "The site answered with something other than JSON. A maintenance page, a security plugin or a proxy in front of the site can cause this.",
+  "answer-too-large": "The site sent more data than this connector reads in one answer.",
   "site-error": "The site reported an error.",
   "connector-error": "The connector could not complete the request. Try again.",
 } as const;

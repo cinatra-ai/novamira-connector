@@ -19,7 +19,16 @@ import {
   Label,
 } from "@cinatra-ai/design-primitives";
 import type { ActionOutcome } from "./actions";
-import { FAILURE_TEXTS } from "./failures";
+import { FAILURE_TEXTS, type FailureCode } from "./failures";
+
+/** After these the connection is gone or incomplete; after any other failed check it is still saved. */
+const NOT_SAVED: FailureCode[] = ["not-connected", "connection-changed"];
+
+const checkFailure = (code: FailureCode) =>
+  NOT_SAVED.includes(code) ? FAILURE_TEXTS[code] : `${FAILURE_TEXTS[code]} The connection stays saved.`;
+
+/** The host refuses an action with a redirect, which reaches the browser as an error for the router. */
+const isRedirect = (error: unknown) => String((error as { digest?: unknown } | null)?.digest).startsWith("NEXT_REDIRECT");
 
 export function ConnectForm({
   siteUrl,
@@ -118,8 +127,9 @@ export function ConnectionStatusPanel({
       try {
         const outcome = await checkAction();
         setStatus(outcome.ok ? "connected" : "disconnected");
-        setError(outcome.ok ? null : FAILURE_TEXTS[outcome.code]);
-      } catch {
+        setError(outcome.ok ? null : checkFailure(outcome.code));
+      } catch (error) {
+        if (isRedirect(error)) throw error;
         // The check itself did not go through, so it says nothing about the site.
         setStatus(previous);
         setError(FAILURE_TEXTS["connector-error"]);
@@ -148,10 +158,11 @@ export function ConnectionStatusPanel({
 }
 
 export function DisconnectButton({
-  connected,
+  saved,
   disconnectAction,
 }: {
-  connected: boolean;
+  /** Whether anything of a connection is saved, also what a failed disconnect left. */
+  saved: boolean;
   disconnectAction: () => Promise<void>;
 }) {
   const [isPending, startTransition] = React.useTransition();
@@ -159,7 +170,7 @@ export function DisconnectButton({
   return (
     <AlertDialog>
       <AlertDialogTrigger asChild>
-        <Button type="button" variant="destructive" disabled={!connected}>
+        <Button type="button" variant="destructive" disabled={!saved}>
           <Unplug aria-hidden="true" />
           Disconnect
         </Button>

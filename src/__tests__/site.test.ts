@@ -61,6 +61,21 @@ it.each(answers)("gives %s its own text", async (_case, code, answer) => {
   await expect(verifyLogin(LOGIN)).rejects.toMatchObject({ code, message: FAILURE_TEXTS[code] });
 });
 
+it("stops reading an answer that is too large", async () => {
+  let sent = 0;
+  const chunk = new Uint8Array(1024 * 1024).fill(32);
+  const endless = new ReadableStream({
+    pull(controller) {
+      sent += 1;
+      if (sent > 50) controller.close();
+      else controller.enqueue(chunk);
+    },
+  });
+  site.initialize = () => new Response(endless);
+  await expect(verifyLogin(LOGIN)).rejects.toMatchObject({ code: "answer-too-large" });
+  expect(sent).toBeLessThan(10);
+});
+
 it("tells switched-off abilities from an address without Novamira", async () => {
   site.initialize = noRoute;
   site.other = () => json({ namespace: "novamira/v1", routes: {} });

@@ -14,6 +14,7 @@ const NAMESPACE_ROUTE = "/wp-json/novamira/v1";
 const PROTOCOL_VERSION = "2025-06-18";
 const REQUEST_TIMEOUT_MS = 30_000;
 const END_SESSION_TIMEOUT_MS = 5_000;
+const ANSWER_LIMIT_BYTES = 5 * 1024 * 1024;
 
 const asObject = (value: unknown): Json =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {};
@@ -23,6 +24,25 @@ function parseJson(text: string): unknown {
     return JSON.parse(text);
   } catch {
     return undefined;
+  }
+}
+
+/** The text of an answer. One that is too large is not read to its end. */
+async function readText(response: Response): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let text = "";
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    size += value.byteLength;
+    if (size > ANSWER_LIMIT_BYTES) {
+      void reader.cancel().catch(() => undefined);
+      throw new NovamiraError("answer-too-large");
+    }
+    text += decoder.decode(value, { stream: true });
   }
 }
 
@@ -48,8 +68,9 @@ async function send(login: SiteLogin, request: Request): Promise<Answer> {
       cache: "no-store",
       signal: abort.signal,
     });
-    return { status: response.status, headers: response.headers, json: parseJson(await response.text()) };
-  } catch {
+    return { status: response.status, headers: response.headers, json: parseJson(await readText(response)) };
+  } catch (error) {
+    if (error instanceof NovamiraError) throw error;
     // The error of `fetch` is left out: it can name the request with its headers.
     throw new NovamiraError(abort.signal.aborted ? "timeout" : "unreachable");
   } finally {
