@@ -1,14 +1,16 @@
-// The one site this connector is connected to: the address and the user name in
-// the settings, the application password in the secrets.
+// The one site this connector is connected to. A saved connection is one unit:
+// the settings hold the address, the user name and a version, and the secrets
+// hold the password under a key that carries this version. So a password can
+// never be used with the address of another connection.
 
 import { getNovamiraDeps } from "./deps";
 import { NovamiraError } from "./failures";
 import { listAbilityNames, type SiteLogin } from "./novamira-client";
 
 const CONNECTION_KEY = "connection";
-const PASSWORD_KEY = "application-password";
+const passwordKey = (version: string) => `application-password:${version}`;
 
-export type SavedSite = { siteUrl: string; userName: string; connectedAt: string };
+export type SavedSite = { siteUrl: string; userName: string; version: string };
 
 const REST_ROUTE = /\/wp-json(\/.*)?$/;
 
@@ -47,18 +49,20 @@ export async function readSavedSite(): Promise<SavedSite | null> {
   return getNovamiraDeps().settings.get<SavedSite>(CONNECTION_KEY);
 }
 
-/** The saved login, or an error that says that no site is connected. */
+/** The saved login. Throws when none is saved or its own password is gone. */
 export async function requireLogin(): Promise<SiteLogin> {
   const site = await readSavedSite();
-  const password = site ? await getNovamiraDeps().secrets.get(PASSWORD_KEY) : null;
-  if (!site || !password) throw new NovamiraError("not-connected");
+  if (!site) throw new NovamiraError("not-connected");
+  const password = await getNovamiraDeps().secrets.get(passwordKey(site.version));
+  if (!password) throw new NovamiraError("connection-changed");
   return { siteUrl: site.siteUrl, userName: site.userName, password };
 }
 
 /**
  * Lists the abilities of the site and saves the connection only when that
- * worked. The address is removed first and written last, so an interrupted save
- * never leaves a new password beside an old address.
+ * worked. The new password is stored beside the old one, then one write of the
+ * settings switches to the new connection, then the old password is removed. A
+ * failure before the switch leaves the old connection as it was.
  */
 export async function connectSite(input: SiteLogin): Promise<void> {
   const siteUrl = normalizeSiteUrl(input.siteUrl);
@@ -69,9 +73,21 @@ export async function connectSite(input: SiteLogin): Promise<void> {
   await listAbilityNames({ siteUrl, userName, password });
 
   const { settings, secrets } = getNovamiraDeps();
-  await settings.delete(CONNECTION_KEY);
-  await secrets.set(PASSWORD_KEY, password);
-  await settings.set<SavedSite>(CONNECTION_KEY, { siteUrl, userName, connectedAt: new Date().toISOString() });
+  const version = crypto.randomUUID();
+  await secrets.set(passwordKey(version), password);
+  let old: SavedSite | null = null;
+  try {
+    old = await readSavedSite();
+    await settings.set<SavedSite>(CONNECTION_KEY, { siteUrl, userName, version });
+  } catch (error) {
+    // The host can fail after it has stored the value, so the settings decide.
+    if ((await readSavedSite())?.version !== version) {
+      await secrets.delete(passwordKey(version));
+      throw error;
+    }
+  }
+  // The new connection is saved, whatever becomes of the unused old password.
+  if (old) await secrets.delete(passwordKey(old.version)).catch(() => undefined);
 }
 
 /** Lists the abilities with the saved login. Throws when the site does not answer as expected. */
@@ -79,8 +95,10 @@ export async function checkSite(): Promise<void> {
   await listAbilityNames(await requireLogin());
 }
 
+/** The password goes first: after a failure the address is left, and a second try removes the rest. */
 export async function disconnectSite(): Promise<void> {
   const { settings, secrets } = getNovamiraDeps();
+  const site = await readSavedSite();
+  if (site) await secrets.delete(passwordKey(site.version));
   await settings.delete(CONNECTION_KEY);
-  await secrets.delete(PASSWORD_KEY);
 }

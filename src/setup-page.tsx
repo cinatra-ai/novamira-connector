@@ -36,7 +36,7 @@ export default async function NovamiraSetupPage() {
           {/* The key starts the fields and the status again after each connect
               and disconnect, which also empties the password field. */}
           <ConnectorSetupColumns
-            key={site?.connectedAt ?? "none"}
+            key={site?.version ?? "none"}
             conformanceId="connector-setup"
             state={loadError ? "error" : "ready"}
             errorLabel="Could not load the Novamira connection. Refresh the page to try again."

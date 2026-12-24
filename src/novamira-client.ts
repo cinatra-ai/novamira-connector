@@ -42,6 +42,7 @@ const PROTOCOL_VERSION = "2025-06-18";
 const REQUEST_TIMEOUT_MS = 30_000;
 const END_SESSION_TIMEOUT_MS = 5_000;
 const PARALLEL_DESCRIPTIONS = 5;
+const TOOL_PAGES_LIMIT = 50;
 
 const asObject = (value: unknown): Json =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {};
@@ -54,6 +55,25 @@ function parseJson(text: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+const escapePattern = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+
+/**
+ * Matches the login in the forms a site can send it back. WordPress shows an
+ * application password, which has only letters and digits, in groups; the
+ * separators may differ. The Basic value is matched as base64, as its URL form,
+ * and with escaped characters.
+ */
+function loginPattern({ userName, password }: SiteLogin): RegExp {
+  const compact = password.replace(/\s+/g, "");
+  const forms = [password, compact, encodeURIComponent(password)].map(escapePattern);
+  if (/^[A-Za-z0-9]+$/.test(compact)) forms.push([...compact].join("(?:%20|[^A-Za-z0-9])*"));
+  for (const sent of new Set([password, compact])) {
+    const basic = Buffer.from(`${userName}:${sent}`, "utf8").toString("base64").replace(/=+$/, "");
+    forms.push(basic.replaceAll("+", "(?:\\+|-|%2[Bb])").replaceAll("/", "(?:\\\\?/|_|%2[Ff])"));
+  }
+  return new RegExp(forms.join("|"), "g");
 }
 
 /** The site a redirect leads to, without path and query. */
@@ -70,22 +90,27 @@ type Answer = { status: number; headers: Headers; text: string };
 class SiteSession {
   private readonly login: SiteLogin;
   private readonly authorization: string;
+  private readonly secrets: RegExp;
   private sessionId: string | null = null;
   private nextId = 1;
 
   constructor(login: SiteLogin) {
     this.login = login;
     this.authorization = Buffer.from(`${login.userName}:${login.password}`, "utf8").toString("base64");
+    this.secrets = loginPattern(login);
+  }
+
+  /** The same data of the site with the login removed from every text in it. */
+  private redact(data: unknown): unknown {
+    if (typeof data === "string") return data.replace(this.secrets, "[removed]");
+    if (Array.isArray(data)) return data.map((entry) => this.redact(entry));
+    if (typeof data !== "object" || data === null) return data;
+    return Object.fromEntries(Object.entries(data).map(([key, value]) => [this.redact(key), this.redact(value)]));
   }
 
   /** The error for `code` with a text of the site, without the credentials. */
   failure(code: FailureCode, detail: string | null): NovamiraError {
-    let text = detail ?? "";
-    const { password } = this.login;
-    for (const secret of [this.authorization, password, password.replace(/\s+/g, "")]) {
-      text = text.replaceAll(secret, "[removed]");
-    }
-    return new NovamiraError(code, text);
+    return new NovamiraError(code, String(this.redact(detail ?? "")));
   }
 
   private async send(method: string, route: string, body?: Json, timeout = REQUEST_TIMEOUT_MS): Promise<Answer> {
@@ -164,12 +189,20 @@ class SiteSession {
     await this.send("DELETE", MCP_ROUTE, undefined, END_SESSION_TIMEOUT_MS).catch(() => undefined);
   }
 
+  /** Every tool of the site. A list that does not end is refused, not cut off. */
   async tools(): Promise<Json[]> {
-    const { tools } = await this.rpc("tools/list", {});
-    return Array.isArray(tools) ? tools.map(asObject) : [];
+    const all: Json[] = [];
+    let params: Json = {};
+    for (let page = 0; page < TOOL_PAGES_LIMIT; page++) {
+      const { tools, nextCursor } = await this.rpc("tools/list", params);
+      if (Array.isArray(tools)) all.push(...tools.map(asObject));
+      if (nextCursor === undefined || nextCursor === null) return all;
+      params = { cursor: nextCursor };
+    }
+    throw new NovamiraError("unknown-tools");
   }
 
-  /** Calls a tool and returns its data. A call the site reports as failed throws `failed`. */
+  /** Calls a tool and returns its data without the login. A call the site reports as failed throws `failed`. */
   async call(name: string, args: Json, failed: FailureCode): Promise<unknown> {
     const result = await this.rpc("tools/call", { name, arguments: args });
     const content = Array.isArray(result.content) ? result.content.map(asObject) : [];
@@ -177,7 +210,7 @@ class SiteSession {
     const data = result.structuredContent ?? (text === null ? undefined : parseJson(text));
     const reported = asText(asObject(data).error);
     if (result.isError === true || reported !== null) throw this.failure(failed, reported ?? text);
-    return data ?? { content };
+    return this.redact(data ?? { content });
   }
 }
 

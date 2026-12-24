@@ -15,17 +15,29 @@ let site: ReturnType<typeof createSite>;
 /** Every write of the connector to the host, in order. */
 let writes: string[];
 let stored: Map<string, unknown>;
+/** Which writes the host refuses, before or after it has done them. */
+let fails: (write: string) => boolean;
+let failsAfter: (write: string) => boolean;
+/** Runs once between the reading of the address and of the password. */
+let beforeSecret: (() => Promise<void>) | null;
+
+const saved = () => stored.get("settings:connection") as { siteUrl: string; version: string } | undefined;
+
+function write(entry: string, change: () => void) {
+  if (fails(entry)) throw new Error("the host refused the write");
+  writes.push(entry);
+  change();
+  if (failsAfter(entry)) throw new Error("the host failed after the write");
+}
 
 const store = (port: string) => ({
-  get: async (key: string) => stored.get(`${port}:${key}`) ?? null,
-  set: async (key: string, value: unknown) => {
-    writes.push(`set ${port}:${key}`);
-    stored.set(`${port}:${key}`, value);
+  get: async (key: string) => {
+    if (port === "secrets") await beforeSecret?.();
+    return stored.get(`${port}:${key}`) ?? null;
   },
-  delete: async (key: string) => {
-    writes.push(`delete ${port}:${key}`);
-    stored.delete(`${port}:${key}`);
-  },
+  set: async (key: string, value: unknown) =>
+    write(`set ${port}:${key}`, () => stored.set(`${port}:${key}`, value)),
+  delete: async (key: string) => write(`delete ${port}:${key}`, () => stored.delete(`${port}:${key}`)),
 });
 
 function form(values: Record<string, string> = {}): FormData {
@@ -39,6 +51,9 @@ beforeEach(() => {
   site = createSite();
   writes = [];
   stored = new Map();
+  fails = () => false;
+  failsAfter = () => false;
+  beforeSecret = null;
   vi.stubGlobal("fetch", site.fetch);
   vi.mocked(requireExtensionAction).mockReset().mockResolvedValue(undefined);
   register({ settings: store("settings"), secrets: store("secrets"), mcp: { registerTool: () => undefined } } as never);
@@ -57,15 +72,71 @@ describe("connecting", () => {
     );
     await expect(connectNovamiraAction(form())).rejects.toThrow(`${SETUP}?notice=connected`);
     expect(site.log).toContain("tools/call mcp-adapter-discover-abilities");
+    const { version } = saved()!;
     expect(Object.fromEntries(stored)).toEqual({
-      "settings:connection": { siteUrl: "https://site.example", userName: "admin", connectedAt: expect.any(String) },
-      "secrets:application-password": PASSWORD,
+      "settings:connection": { siteUrl: "https://site.example", userName: "admin", version },
+      [`secrets:application-password:${version}`]: PASSWORD,
     });
-    expect(writes).toEqual([
-      "delete settings:connection",
-      "set secrets:application-password",
-      "set settings:connection",
-    ]);
+    expect(writes).toEqual([`set secrets:application-password:${version}`, "set settings:connection"]);
+  });
+
+  it("replaces a connection and leaves nothing of the old one", async () => {
+    await connectNovamiraAction(form()).catch(() => undefined);
+    const old = saved()!.version;
+    await connectNovamiraAction(form({ siteAddress: "other.example", applicationPassword: "second" })).catch(() => undefined);
+    expect(saved()).toMatchObject({ siteUrl: "https://other.example" });
+    expect(saved()!.version).not.toBe(old);
+    expect([...stored.values()]).toEqual([expect.anything(), "second"]);
+  });
+
+  it.each(["set secrets:", "set settings:"])("keeps the old connection when a write fails: %s", async (write) => {
+    await connectNovamiraAction(form()).catch(() => undefined);
+    const before = Object.fromEntries(stored);
+    fails = (entry) => entry.startsWith(write);
+    const second = form({ siteAddress: "other.example", applicationPassword: "second" });
+    await expect(connectNovamiraAction(second)).resolves.toEqual({ ok: false, code: "connector-error" });
+    fails = () => false;
+    expect(Object.fromEntries(stored)).toEqual(before);
+    await expect(checkNovamiraAction()).resolves.toEqual({ ok: true });
+  });
+
+  it("keeps the new connection when only the removal of the old password fails", async () => {
+    await connectNovamiraAction(form()).catch(() => undefined);
+    fails = (entry) => entry.startsWith("delete secrets:");
+    const second = form({ siteAddress: "other.example", applicationPassword: "second" });
+    await expect(connectNovamiraAction(second)).rejects.toThrow("?notice=connected");
+    await expect(checkNovamiraAction()).resolves.toEqual({ ok: true });
+    expect(site.requests.at(-1)!.url).toContain("https://other.example/");
+  });
+
+  it("keeps the new connection when the host reports an error after it was switched", async () => {
+    await connectNovamiraAction(form()).catch(() => undefined);
+    failsAfter = (entry) => entry === "set settings:connection";
+    const second = form({ siteAddress: "other.example", applicationPassword: "second" });
+    await expect(connectNovamiraAction(second)).rejects.toThrow("?notice=connected");
+    failsAfter = () => false;
+    await expect(checkNovamiraAction()).resolves.toEqual({ ok: true });
+  });
+
+  it("never sends the new password to the old site when a reconnect comes between", async () => {
+    await connectNovamiraAction(form()).catch(() => undefined);
+    // The check has read the old address; then the whole reconnect happens.
+    beforeSecret = async () => {
+      beforeSecret = null;
+      await connectNovamiraAction(form({ siteAddress: "other.example", applicationPassword: "second" })).catch(() => undefined);
+      site.requests.length = 0;
+    };
+    await expect(checkNovamiraAction()).resolves.toEqual({ ok: false, code: "connection-changed" });
+    expect(site.requests).toEqual([]);
+    await expect(checkNovamiraAction()).resolves.toEqual({ ok: true });
+  });
+
+  it("keeps the address and the password of one login when two people connect at once", async () => {
+    const second = form({ siteAddress: "other.example", applicationPassword: "second" });
+    await Promise.allSettled([connectNovamiraAction(form()), connectNovamiraAction(second)]);
+    const { siteUrl, version } = saved()!;
+    const password = stored.get(`secrets:application-password:${version}`);
+    expect(password).toBe(siteUrl === "https://other.example" ? "second" : PASSWORD);
   });
 
   it.each([

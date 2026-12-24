@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FAILURE_TEXTS } from "../failures";
 import { register } from "../register";
-import { createSite, json, LOGIN, PASSWORD, sample } from "./fixtures/site";
+import { createSite, json, LOGIN, PASSWORD, sample, secretForms } from "./fixtures/site";
 
 type Tool = { name: string; handler: (input: unknown) => Promise<any>; annotations: any; outward: unknown };
 
@@ -16,9 +16,9 @@ const list = async () => tools.get("novamira_abilities_list")!.handler({});
 const read = async (ability: string, parameters?: unknown) =>
   tools.get("novamira_ability_read")!.handler({ ability, parameters });
 
-function startHost() {
-  settings = new Map<string, unknown>([["connection", { siteUrl: LOGIN.siteUrl, userName: LOGIN.userName }]]);
-  const secrets = new Map([["application-password", PASSWORD]]);
+function startHost(password = PASSWORD) {
+  settings = new Map<string, unknown>([["connection", { siteUrl: LOGIN.siteUrl, userName: LOGIN.userName, version: "v1" }]]);
+  const secrets = new Map([["application-password:v1", password]]);
   tools = new Map();
   register({
     settings: { get: async (key: string) => settings.get(key) ?? null },
@@ -162,6 +162,28 @@ describe("novamira_ability_read", () => {
     expect(site.runs).toEqual([]);
   });
 
+  it("reads every page of the tool list before it calls a tool", async () => {
+    site.toolsPerPage = 1;
+    await expect(read("novamira/read-file")).resolves.toMatchObject({ status: "done" });
+    site.log.length = 0;
+    site.tools.push({ ...site.tools[2], name: "another-runner" });
+    site.toolsPerPage = 4;
+    await expect(read("novamira/read-file")).rejects.toThrow(FAILURE_TEXTS["unknown-tools"]);
+    expect(site.log.filter((entry) => entry.startsWith("tools/call"))).toEqual([]);
+  });
+
+  it("refuses a tool list that does not end", async () => {
+    const answer = site.fetch.getMockImplementation()!;
+    site.fetch.mockImplementation(async (url, init) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      return body.method === "tools/list"
+        ? json({ jsonrpc: "2.0", id: body.id, result: { tools: body.params.cursor ? [] : site.tools, nextCursor: "again" } })
+        : answer(url, init);
+    });
+    await expect(read("novamira/read-file")).rejects.toThrow(FAILURE_TEXTS["unknown-tools"]);
+    expect(site.runs).toEqual([]);
+  });
+
   it("returns a call that waits for approval as that state and asks no further", async () => {
     site.runResult = { structuredContent: sample.waiting, content: [] };
     const answer = await read("novamira/read-file");
@@ -172,7 +194,16 @@ describe("novamira_ability_read", () => {
       dashboard_url: sample.waiting.dashboard_url,
     });
     expect(answer).not.toHaveProperty("wait_url");
-    expect(site.log.slice(-2)).toEqual(["tools/call mcp-adapter-execute-ability", "DELETE"]);
+    // Every request of the call, whatever its address: none asks for the result.
+    expect(site.log).toEqual([
+      "initialize",
+      "notifications/initialized",
+      "tools/list",
+      "tools/call mcp-adapter-get-ability-info",
+      "tools/call mcp-adapter-execute-ability",
+      "DELETE",
+    ]);
+    expect(site.requests).toHaveLength(site.log.length);
   });
 
   it("says that the site does not know the ability", async () => {
@@ -230,6 +261,39 @@ describe("failures", () => {
     const answer = expect(list()).rejects.toThrow(FAILURE_TEXTS.timeout);
     await vi.advanceTimersByTimeAsync(30_000);
     await answer;
+  });
+
+  it.each([
+    ["of WordPress", PASSWORD],
+    // Its Basic value holds a slash and a plus sign, which have other forms.
+    ["with signs", "a~~~???>>> b~~~???>>>"],
+  ])("removes a login %s that the site sends back in an answer", async (_case, password) => {
+    startHost(password);
+    const forms = secretForms(password);
+    const leak = `Echo ${forms.join(" , ")} end`;
+    site.abilities[0].description = leak;
+    site.abilities[0].input_schema = { properties: { [leak]: { default: [leak] } } };
+    site.runResult = { structuredContent: { success: true, data: { lines: [leak], [leak]: 1, size: 13 } }, content: [] };
+    const answers: unknown[] = [await list(), await read("novamira/read-file")];
+    expect(answers[1]).toMatchObject({ result: { size: 13 } });
+
+    // The same as JSON inside a text block, where a slash can be escaped.
+    const text = JSON.stringify({ success: true, data: leak }).replaceAll("/", "\\/");
+    site.runResult = { content: [{ type: "text", text }] };
+    answers.push(await read("novamira/read-file"));
+    site.runResult = { content: [{ type: "text", text: leak }, { type: "resource", resource: { text: leak } }] };
+    answers.push(await read("novamira/read-file"));
+    site.runResult = { structuredContent: { ...sample.waiting, summary: leak, dashboard_url: leak }, content: [] };
+    answers.push(await read("novamira/read-file"));
+
+    for (const answer of answers) {
+      const everything = JSON.stringify(answer);
+      expect(everything).toContain("[removed]");
+      for (const secret of forms) {
+        expect(everything).not.toContain(secret);
+        expect(everything).not.toContain(JSON.stringify(secret.replaceAll("/", "\\/")).slice(1, -1));
+      }
+    }
   });
 
   it("keeps the password out of every error and every log line", async () => {

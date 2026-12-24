@@ -8,6 +8,18 @@ type Json = Record<string, any>;
 export const sample: Json = JSON.parse(readFileSync(new URL("./novamira-2.0.5.json", import.meta.url), "utf8"));
 
 export const PASSWORD = "abcd EFGH 1234 ijkl MNOP 5678";
+/** The login as the site gets it, in the forms a site could send it back. */
+export function secretForms(password: string): string[] {
+  const compact = password.replaceAll(" ", "");
+  const basic = Buffer.from(`admin:${password}`);
+  const basicCompact = Buffer.from(`admin:${compact}`);
+  return [
+    password,
+    compact,
+    encodeURIComponent(password),
+    ...[basic, basicCompact].flatMap((value) => [value.toString("base64"), value.toString("base64url")]),
+  ];
+}
 export const LOGIN = { siteUrl: "https://site.example", userName: "admin", password: PASSWORD };
 
 const SESSION = "session-1";
@@ -23,11 +35,16 @@ export function createSite() {
     /** Every request, in order: "POST tools/call mcp-adapter-…" and so on. */
     log: [] as string[],
     runs: [] as Json[],
+    /** How many tools one answer of tools/list holds. */
+    toolsPerPage: 100,
     requests: [] as Array<{ url: string; init: RequestInit }>,
     fetch: vi.fn(async (input: unknown, init: RequestInit = {}): Promise<Response> => {
       const url = String(input);
       site.requests.push({ url, init });
-      if (!url.endsWith("/wp-json/mcp/novamira")) return json(sample.rest.noRoute, 404);
+      if (!url.endsWith("/wp-json/mcp/novamira")) {
+        site.log.push(`${init.method ?? "GET"} ${url}`);
+        return json(sample.rest.noRoute, 404);
+      }
       if (init.method === "DELETE") {
         site.log.push("DELETE");
         return json(null);
@@ -42,7 +59,12 @@ export function createSite() {
         return json({ jsonrpc: "2.0", id, error: { code: -32600, message: "Missing Mcp-Session-Id header" } }, 400);
       }
       if (method === "notifications/initialized") return new Response(null, { status: 202 });
-      if (method === "tools/list") return json({ jsonrpc: "2.0", id, result: { tools: site.tools } });
+      if (method === "tools/list") {
+        const start = Number(params.cursor ?? 0);
+        const end = start + site.toolsPerPage;
+        const next = end < site.tools.length ? { nextCursor: String(end) } : {};
+        return json({ jsonrpc: "2.0", id, result: { tools: site.tools.slice(start, end), ...next } });
+      }
       return json({ jsonrpc: "2.0", id, result: call(params.name, params.arguments) });
     }),
   };
