@@ -8,7 +8,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { LOCAL_SITE } from "../dev-setup";
 
 type Service = { image: string; container_name: string; ports?: string[]; environment: Record<string, string> };
 
@@ -22,19 +21,17 @@ const dockerfile = read("cinatra/dev/services/wordpress/Dockerfile");
 const byDefault = (value: string) => value.replace(/\$\{[A-Z_]+:-([^}]*)\}/g, "$1");
 
 describe("the declaration", () => {
-  it("names the compose file and the hook, and keeps the site out of the package", () => {
+  it("names the compose file, and keeps the site out of the package", () => {
     expect(manifest.cinatra.devServices).toBe("./cinatra/dev/services/compose.yml");
-    expect(manifest.cinatra.devSetup).toBe("./src/dev-setup");
-    expect(manifest.exports["./src/dev-setup"]).toBe("./src/dev-setup.ts");
     expect(manifest.files).toContain("!cinatra/dev");
   });
 
-  it("brings up the site the hook looks for, on this machine only", () => {
+  it("brings up the site at the documented address, on this machine only", () => {
     const { novamira, "novamira-db": database } = compose.services;
-    expect(byDefault(novamira.container_name)).toBe(LOCAL_SITE.containerName);
-    expect(byDefault(novamira.environment.NOVAMIRA_DEV_URL)).toBe(LOCAL_SITE.siteUrl);
-    expect(novamira.environment.NOVAMIRA_DEV_ADMIN_USER).toBe(LOCAL_SITE.userName);
-    expect(novamira.ports?.map(byDefault)).toEqual([`127.0.0.1:${new URL(LOCAL_SITE.siteUrl).port}:80`]);
+    expect(byDefault(novamira.container_name)).toBe("cinatra-novamira-1");
+    expect(byDefault(novamira.environment.NOVAMIRA_DEV_URL)).toBe("http://localhost:8090");
+    expect(novamira.environment.NOVAMIRA_DEV_ADMIN_USER).toBe("admin");
+    expect(novamira.ports?.map(byDefault)).toEqual(["127.0.0.1:8090:80"]);
     expect(database.ports).toBeUndefined();
   });
 
@@ -130,6 +127,8 @@ case "$*" in
   "core is-installed") [ -e "$BOX/installed" ] ;;
   "core install"*) [ ! -e "$BOX/installed" ] && touch "$BOX/installed" ;;
   "plugin activate novamira") [ -e "$BOX/${plugin}" ] ;;
+  # PHP ends with an error only when the code passes the answer of the plugin on.
+  "eval exit( novamira_enable_ai_abilities() ? 0 : 1 );") [ ! -e "$BOX/refused" ] ;;
 esac`,
       );
     });
@@ -152,10 +151,11 @@ esac`,
       expect(existsSync(at("site/wp-content/plugins/.novamira"))).toBe(false);
     });
 
-    it("does not start Apache when the abilities stay off", () => {
-      command("wp", 'case "$*" in *" eval "*) exit 1 ;; esac');
+    it("does not start Apache when the plugin refuses to switch on its abilities", () => {
+      writeFileSync(at("refused"), "");
       const { status, calls } = start();
       expect(status).not.toBe(0);
+      expect(calls).toContain("novamira_enable_ai_abilities()");
       expect(calls).not.toContain("apache");
     });
   });

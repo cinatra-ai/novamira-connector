@@ -3,11 +3,6 @@
 #
 # How to start and stop it, change the port and move the pinned versions:
 # ../README.md
-#
-# The development hook (src/dev-setup.ts) looks for the container
-# `cinatra-novamira-1`, for the address http://localhost:8090 and for the user
-# `admin`. With another container prefix or port the site runs, and you connect it
-# on the setup page.
 name: cinatra-novamira-dev
 
 services:

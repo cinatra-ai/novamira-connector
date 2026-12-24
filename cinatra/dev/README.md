@@ -17,7 +17,7 @@ The project name, the container names and the port differ from those of the Word
 
 ## Connect Cinatra
 
-`src/dev-setup.ts` makes an application password on the site and saves the connection. It replaces no connection to another site. It needs a host that gives it the settings of an organization. Cinatra does not do so at a development start, so the hook then changes nothing, and you connect by hand:
+Connect the site by hand:
 
 1. `docker exec cinatra-novamira-1 runuser -u www-data -- wp --path=/var/www/html user application-password create admin cinatra --porcelain` prints a new application password.
 2. Enter `http://localhost:8090`, `admin` and this password on the setup page of the connector.
