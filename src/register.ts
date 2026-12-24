@@ -1,4 +1,7 @@
 import type { ExtensionHostContext } from "@cinatra-ai/sdk-extensions";
+import { setNovamiraDeps } from "./deps";
 
-/** Registers nothing yet: the connection and the tools are not part of this version. */
-export function register(_ctx: ExtensionHostContext): void {}
+/** Hands the host ports to the server actions of the setup page. */
+export function register(ctx: ExtensionHostContext): void {
+  setNovamiraDeps({ settings: ctx.settings, secrets: ctx.secrets });
+}
