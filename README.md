@@ -10,7 +10,7 @@ Connects Cinatra to a WordPress site through the Novamira plugin. Novamira offer
 
 **When a connect fails**: the setup page names the reason, for example a refused password, an address without Novamira, abilities that are switched off, or a site that does not answer within 30 seconds.
 
-**Development**: run `npm install` and then `npm test`. The tests do not use the network.
+**Development**: run `npm install` and then `npm test`. The tests do not use the network. `cinatra/dev/README.md` describes a local WordPress site with Novamira to try the connector on, how to move its pinned version and what to test then.
 
 ## Works with
 

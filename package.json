@@ -7,7 +7,8 @@
   "files": [
     "src",
     "!src/__tests__",
-    "cinatra"
+    "cinatra",
+    "!cinatra/dev"
   ],
   "main": "./src/index.ts",
   "types": "./src/index.ts",
@@ -44,7 +45,8 @@
     "@types/react-dom": "^19.2.0",
     "jsdom": "^30.0.0",
     "typescript": "5.9.3",
-    "vitest": "^4.1.6"
+    "vitest": "^4.1.6",
+    "yaml": "^2.9.0"
   },
   "cinatra": {
     "apiVersion": "cinatra.ai/v1",
@@ -56,6 +58,7 @@
     "displayName": "Novamira",
     "dependencies": [],
     "serverEntry": "./register",
+    "devServices": "./cinatra/dev/services/compose.yml",
     "requestedHostPorts": [
       "settings",
       "secrets"
