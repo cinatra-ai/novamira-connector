@@ -8,7 +8,7 @@ export const FAILURE_TEXTS = {
   "connection-changed":
     "The saved connection was changed while this call started, or its password is missing. Nothing was sent. Try again; if this stays, connect the site again.",
   "invalid-address":
-    "The site address is not usable. Enter the address of the WordPress site, for example https://example.com. An address without https is accepted only for a site on a private network or on this machine.",
+    "The site address is not usable. Enter the address of the WordPress site, for example https://example.com. An address without https is accepted only for a site on the machine that Cinatra runs on, such as http://localhost.",
   "invalid-credentials":
     "Enter the WordPress user name and an application password. A user name cannot contain a colon.",
   "wrong-password":

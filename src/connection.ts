@@ -14,21 +14,9 @@ export type SavedSite = { siteUrl: string; userName: string; version: string };
 
 const REST_ROUTE = /\/wp-json(\/.*)?$/;
 
-/** True for a name or an address that is only reachable on a private network. */
-function isPrivateHost(hostname: string): boolean {
-  if (hostname === "[::1]") return true;
-  const octets = hostname.split(".").map(Number);
-  if (octets.length === 4 && octets.every((octet) => Number.isInteger(octet))) {
-    const [first, second] = octets;
-    return (
-      first === 127 ||
-      first === 10 ||
-      (first === 172 && second >= 16 && second <= 31) ||
-      (first === 192 && second === 168)
-    );
-  }
-  if (hostname.startsWith("[")) return false;
-  return !hostname.includes(".") || /\.(localhost|local|internal|test)$/.test(hostname);
+/** This machine. Any other name can resolve to a public address, so it needs https. */
+function isLoopback(hostname: string): boolean {
+  return /^(localhost|.+\.localhost|127(\.\d+){3}|\[::1\])$/.test(hostname);
 }
 
 /** The address of the site without a trailing slash. Throws on an unusable one. */
@@ -40,7 +28,7 @@ export function normalizeSiteUrl(input: string): string {
   } catch {
     throw new NovamiraError("invalid-address");
   }
-  const secure = url.protocol === "https:" || (url.protocol === "http:" && isPrivateHost(url.hostname));
+  const secure = url.protocol === "https:" || (url.protocol === "http:" && isLoopback(url.hostname));
   if (!secure || url.username || url.password) throw new NovamiraError("invalid-address");
   return url.origin + url.pathname.replace(REST_ROUTE, "").replace(/\/+$/, "");
 }
@@ -74,9 +62,9 @@ export async function connectSite(input: SiteLogin): Promise<void> {
 
   const { settings, secrets } = getNovamiraDeps();
   const version = crypto.randomUUID();
-  await secrets.set(passwordKey(version), password);
   let old: SavedSite | null = null;
   try {
+    await secrets.set(passwordKey(version), password);
     old = await readSavedSite();
     await settings.set<SavedSite>(CONNECTION_KEY, { siteUrl, userName, version });
   } catch (error) {
@@ -95,10 +83,19 @@ export async function checkSite(): Promise<void> {
   await listAbilityNames(await requireLogin());
 }
 
-/** The password goes first: after a failure the address is left, and a second try removes the rest. */
+/**
+ * Removes the connection it finds. The password goes first: after a failure
+ * the address is left, and a second try removes the rest. When another
+ * connection stands there by then, it stays and the call fails. The host has no
+ * delete with a condition, so one saved between that last look and the delete
+ * is still lost.
+ */
 export async function disconnectSite(): Promise<void> {
   const { settings, secrets } = getNovamiraDeps();
   const site = await readSavedSite();
-  if (site) await secrets.delete(passwordKey(site.version));
+  if (!site) return;
+  await secrets.delete(passwordKey(site.version));
+  const current = await readSavedSite();
+  if (current && current.version !== site.version) throw new NovamiraError("connection-changed");
   await settings.delete(CONNECTION_KEY);
 }

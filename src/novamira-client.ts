@@ -189,14 +189,23 @@ class SiteSession {
     await this.send("DELETE", MCP_ROUTE, undefined, END_SESSION_TIMEOUT_MS).catch(() => undefined);
   }
 
-  /** Every tool of the site. A list that does not end is refused, not cut off. */
-  async tools(): Promise<Json[]> {
-    const all: Json[] = [];
+  /**
+   * Every tool of the site by its name. A call names a tool, so a name must
+   * stand for one tool only. A page that is not in the right form, a name used
+   * twice and a list that does not end are refused.
+   */
+  async tools(): Promise<Map<string, Json>> {
+    const all = new Map<string, Json>();
     let params: Json = {};
     for (let page = 0; page < TOOL_PAGES_LIMIT; page++) {
       const { tools, nextCursor } = await this.rpc("tools/list", params);
-      if (Array.isArray(tools)) all.push(...tools.map(asObject));
+      if (!Array.isArray(tools)) break;
+      for (const tool of tools.map(asObject)) {
+        if (typeof tool.name !== "string" || all.has(tool.name)) throw new NovamiraError("unknown-tools");
+        all.set(tool.name, tool);
+      }
       if (nextCursor === undefined || nextCursor === null) return all;
+      if (typeof nextCursor !== "string") break;
       params = { cursor: nextCursor };
     }
     throw new NovamiraError("unknown-tools");
@@ -234,9 +243,7 @@ async function findSiteTools(session: SiteSession): Promise<SiteTools> {
   const discover: string[] = [];
   const describe: string[] = [];
   const run: string[] = [];
-  for (const tool of await session.tools()) {
-    const name = asText(tool.name);
-    if (!name) continue;
+  for (const [name, tool] of await session.tools()) {
     const inputs = asObject(asObject(tool.inputSchema).properties);
     const outputs = asObject(asObject(tool.outputSchema).properties);
     if ("ability_name" in inputs) ("parameters" in inputs ? run : describe).push(name);

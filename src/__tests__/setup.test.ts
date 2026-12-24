@@ -20,6 +20,8 @@ let fails: (write: string) => boolean;
 let failsAfter: (write: string) => boolean;
 /** Runs once between the reading of the address and of the password. */
 let beforeSecret: (() => Promise<void>) | null;
+/** Runs once before the removal of a password. */
+let beforeSecretDelete: (() => Promise<void>) | null;
 
 const saved = () => stored.get("settings:connection") as { siteUrl: string; version: string } | undefined;
 
@@ -37,7 +39,10 @@ const store = (port: string) => ({
   },
   set: async (key: string, value: unknown) =>
     write(`set ${port}:${key}`, () => stored.set(`${port}:${key}`, value)),
-  delete: async (key: string) => write(`delete ${port}:${key}`, () => stored.delete(`${port}:${key}`)),
+  delete: async (key: string) => {
+    if (port === "secrets") await beforeSecretDelete?.();
+    write(`delete ${port}:${key}`, () => stored.delete(`${port}:${key}`));
+  },
 });
 
 function form(values: Record<string, string> = {}): FormData {
@@ -54,6 +59,7 @@ beforeEach(() => {
   fails = () => false;
   failsAfter = () => false;
   beforeSecret = null;
+  beforeSecretDelete = null;
   vi.stubGlobal("fetch", site.fetch);
   vi.mocked(requireExtensionAction).mockReset().mockResolvedValue(undefined);
   register({ settings: store("settings"), secrets: store("secrets"), mcp: { registerTool: () => undefined } } as never);
@@ -100,6 +106,15 @@ describe("connecting", () => {
     await expect(checkNovamiraAction()).resolves.toEqual({ ok: true });
   });
 
+  it("leaves no password when the host stores it and then reports an error", async () => {
+    await connectNovamiraAction(form()).catch(() => undefined);
+    const before = Object.fromEntries(stored);
+    failsAfter = (entry) => entry.startsWith("set secrets:");
+    const second = form({ siteAddress: "other.example", applicationPassword: "second" });
+    await expect(connectNovamiraAction(second)).resolves.toEqual({ ok: false, code: "connector-error" });
+    expect(Object.fromEntries(stored)).toEqual(before);
+  });
+
   it("keeps the new connection when only the removal of the old password fails", async () => {
     await connectNovamiraAction(form()).catch(() => undefined);
     fails = (entry) => entry.startsWith("delete secrets:");
@@ -133,7 +148,12 @@ describe("connecting", () => {
 
   it("keeps the address and the password of one login when two people connect at once", async () => {
     const second = form({ siteAddress: "other.example", applicationPassword: "second" });
-    await Promise.allSettled([connectNovamiraAction(form()), connectNovamiraAction(second)]);
+    const outcomes = await Promise.allSettled([connectNovamiraAction(form()), connectNovamiraAction(second)]);
+    // The redirect of a successful connect is an error with its address.
+    expect(outcomes.map((outcome) => outcome.status === "rejected" && outcome.reason.message)).toEqual([
+      `${SETUP}?notice=connected`,
+      `${SETUP}?notice=connected`,
+    ]);
     const { siteUrl, version } = saved()!;
     const password = stored.get(`secrets:application-password:${version}`);
     expect(password).toBe(siteUrl === "https://other.example" ? "second" : PASSWORD);
@@ -170,18 +190,31 @@ describe("the site address", () => {
     [" https://site.example/blog/ ", "https://site.example/blog"],
     ["https://site.example/wp-json/mcp/novamira", "https://site.example"],
     ["http://localhost:8080", "http://localhost:8080"],
-    ["http://192.168.1.4", "http://192.168.1.4"],
-    ["http://wordpress", "http://wordpress"],
+    ["http://novamira.localhost", "http://novamira.localhost"],
+    ["http://127.0.0.2:8080", "http://127.0.0.2:8080"],
+    ["http://[::1]:8080", "http://[::1]:8080"],
   ])("reads %s", (input, expected) => {
     expect(normalizeSiteUrl(input)).toBe(expected);
   });
 
-  it.each(["", "http://site.example", "http://8.8.8.8", "ftp://site.example", "https://admin:x@site.example"])(
-    "refuses %j",
-    (input) => {
-      expect(() => normalizeSiteUrl(input)).toThrow("The site address is not usable");
-    },
-  );
+  it.each([
+    "",
+    "http://site.example",
+    "http://8.8.8.8",
+    "ftp://site.example",
+    "https://admin:x@site.example",
+    // Only this machine is reached without https: any other name can resolve to a public address.
+    "http://wordpress",
+    "http://site.local",
+    "http://site.internal",
+    "http://192.168.1.4",
+    "http://10.0.0.1",
+    "http://localhost.example",
+    "http://127.0.0.1.example",
+    "http://[::ffff:8.8.8.8]",
+  ])("refuses %j", (input) => {
+    expect(() => normalizeSiteUrl(input)).toThrow("The site address is not usable");
+  });
 });
 
 describe("the other actions", () => {
@@ -198,6 +231,27 @@ describe("the other actions", () => {
   });
 
   it("removes everything on disconnect", async () => {
+    await expect(disconnectNovamiraAction()).rejects.toThrow(`${SETUP}?notice=disconnected`);
+    expect(stored.size).toBe(0);
+  });
+
+  it("leaves a connection that was saved while the disconnect ran", async () => {
+    // The disconnect has read the old connection; then the whole reconnect happens.
+    beforeSecretDelete = async () => {
+      beforeSecretDelete = null;
+      await connectNovamiraAction(form({ siteAddress: "other.example", applicationPassword: "second" })).catch(() => undefined);
+    };
+    await expect(disconnectNovamiraAction()).rejects.toThrow(`${SETUP}?error=disconnect-failed`);
+    const { siteUrl, version } = saved()!;
+    expect(siteUrl).toBe("https://other.example");
+    expect([...stored.keys()].sort()).toEqual([`secrets:application-password:${version}`, "settings:connection"]);
+    await expect(checkNovamiraAction()).resolves.toEqual({ ok: true });
+  });
+
+  it.each(["delete secrets:", "delete settings:"])("can disconnect again after a failure: %s", async (entry) => {
+    fails = (write) => write.startsWith(entry);
+    await expect(disconnectNovamiraAction()).rejects.toThrow(`${SETUP}?error=disconnect-failed`);
+    fails = () => false;
     await expect(disconnectNovamiraAction()).rejects.toThrow(`${SETUP}?notice=disconnected`);
     expect(stored.size).toBe(0);
   });

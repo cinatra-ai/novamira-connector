@@ -172,6 +172,39 @@ describe("novamira_ability_read", () => {
     expect(site.log.filter((entry) => entry.startsWith("tools/call"))).toEqual([]);
   });
 
+  it.each([
+    ["describes and the tool that runs", 1, 2],
+    ["describes and a tool of another kind", 1, 3],
+  ])("calls nothing when the tool that %s have one name", async (_case, first, second) => {
+    site.tools[second].name = site.tools[first].name;
+    await expect(read("novamira/read-file")).rejects.toThrow(FAILURE_TEXTS["unknown-tools"]);
+    expect(site.log.filter((entry) => entry.startsWith("tools/call"))).toEqual([]);
+  });
+
+  it("calls nothing when a tool of another kind comes first under the name of one of the three", async () => {
+    site.tools.unshift({ name: site.tools[1].name, inputSchema: { type: "object" } });
+    await expect(read("novamira/read-file")).rejects.toThrow(FAILURE_TEXTS["unknown-tools"]);
+    expect(site.log.filter((entry) => entry.startsWith("tools/call"))).toEqual([]);
+  });
+
+  it.each([
+    ["without a list", {}],
+    ["with a list that is none", { tools: {} }],
+    ["with an entry that is no tool", { tools: [null] }],
+    ["with a cursor that is none", { tools: [], nextCursor: 7 }],
+  ])("calls nothing when the last page of the tool list comes %s", async (_case, result) => {
+    const answer = site.fetch.getMockImplementation()!;
+    site.fetch.mockImplementation(async (url, init) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (body.method !== "tools/list") return answer(url, init);
+      const first = { tools: site.tools, nextCursor: "2" };
+      const page = body.params.cursor === undefined ? first : body.params.cursor === "2" ? result : { tools: [] };
+      return json({ jsonrpc: "2.0", id: body.id, result: page });
+    });
+    await expect(read("novamira/read-file")).rejects.toThrow(FAILURE_TEXTS["unknown-tools"]);
+    expect(site.log.filter((entry) => entry.startsWith("tools/call"))).toEqual([]);
+  });
+
   it("refuses a tool list that does not end", async () => {
     const answer = site.fetch.getMockImplementation()!;
     site.fetch.mockImplementation(async (url, init) => {
