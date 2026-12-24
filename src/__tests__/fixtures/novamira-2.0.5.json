@@ -1,0 +1,126 @@
+{
+  "$comment": "Answers of a WordPress site with Novamira 2.0.5, written by hand from the form its code gives them, with shortened texts. shop/list-orders stands for an ability of another plugin that reports no marks.",
+  "initialize": {
+    "protocolVersion": "2025-06-18",
+    "capabilities": { "tools": { "listChanged": false } },
+    "serverInfo": { "name": "Novamira" }
+  },
+  "tools": [
+    {
+      "name": "mcp-adapter-discover-abilities",
+      "description": "Lists the abilities.",
+      "inputSchema": { "type": "object" },
+      "outputSchema": {
+        "type": "object",
+        "properties": { "novamira_instructions": { "type": "string" }, "abilities": { "type": "array" } },
+        "required": ["novamira_instructions", "abilities"]
+      }
+    },
+    {
+      "name": "mcp-adapter-get-ability-info",
+      "description": "Describes one ability.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "ability_name": { "type": "string" } },
+        "required": ["ability_name"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": { "name": { "type": "string" }, "input_schema": { "type": "object" }, "meta": { "type": "object" } },
+        "required": ["name", "label", "description", "input_schema"]
+      }
+    },
+    {
+      "name": "mcp-adapter-execute-ability",
+      "description": "Runs one ability.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ability_name": { "type": "string" },
+          "parameters": { "type": "object", "additionalProperties": true },
+          "review": { "type": "object" }
+        },
+        "required": ["ability_name", "parameters"]
+      }
+    },
+    {
+      "name": "novamira-confirmation-status",
+      "description": "Answers for one approval request.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "request_id": { "type": "string" }, "wait_seconds": { "type": "integer" } }
+      }
+    }
+  ],
+  "abilities": [
+    {
+      "name": "novamira/read-file",
+      "label": "Read File",
+      "description": "Reads a file of the site.",
+      "input_schema": {
+        "type": "object",
+        "properties": { "path": { "type": "string" }, "limit": { "type": "integer" } },
+        "required": ["path"]
+      },
+      "meta": {
+        "annotations": { "instructions": "A tip.", "readonly": true, "destructive": false, "idempotent": true },
+        "mcp": { "public": true }
+      }
+    },
+    {
+      "name": "novamira/delete-file",
+      "label": "Delete File",
+      "description": "Deletes a file of the site.",
+      "input_schema": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] },
+      "meta": {
+        "annotations": { "readonly": false, "destructive": true, "idempotent": true },
+        "mcp": { "public": true }
+      }
+    },
+    {
+      "name": "novamira/write-file",
+      "label": "Write File",
+      "description": "Writes a file of the site.",
+      "input_schema": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] },
+      "meta": {
+        "annotations": { "readonly": false, "destructive": false, "idempotent": true },
+        "mcp": { "public": true }
+      }
+    },
+    {
+      "name": "shop/list-orders",
+      "label": "List Orders",
+      "description": "Lists orders.",
+      "input_schema": {},
+      "meta": { "annotations": { "readonly": null, "destructive": null, "idempotent": null }, "mcp": { "public": true } }
+    }
+  ],
+  "readFile": {
+    "success": true,
+    "data": { "path": "/var/www/html/robots.txt", "content": "User-agent: *", "encoding": "utf-8", "size": 13 }
+  },
+  "waiting": {
+    "request_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+    "state": "pending_confirmation",
+    "attention": 7,
+    "summary": "Read the robots file.",
+    "ability_name": "novamira/read-file",
+    "dashboard_url": "https://site.example/wp-admin/admin.php?page=novamira-confirmations",
+    "wait_url": "https://site.example/wp-json/novamira/v1/confirmations/wait",
+    "wait_command": "curl -N"
+  },
+  "rest": {
+    "wrongPassword": {
+      "code": "incorrect_password",
+      "message": "The provided password is an invalid application password.",
+      "data": { "status": 401 }
+    },
+    "forbidden": { "code": "rest_forbidden", "message": "Sorry, you are not allowed to do that.", "data": { "status": 403 } },
+    "noRoute": {
+      "code": "rest_no_route",
+      "message": "No route was found matching the URL and request method.",
+      "data": { "status": 404 }
+    },
+    "namespace": { "namespace": "novamira/v1", "routes": {} }
+  }
+}
