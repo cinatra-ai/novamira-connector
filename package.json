@@ -49,6 +49,7 @@
     "yaml": "^2.9.0"
   },
   "cinatra": {
+    "logo": "./cinatra/logo.svg",
     "apiVersion": "cinatra.ai/v1",
     "kind": "connector",
     "vendor": {
