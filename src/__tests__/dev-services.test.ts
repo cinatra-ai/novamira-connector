@@ -156,7 +156,7 @@ esac`,
     it("installs WordPress, switches on the abilities and then starts Apache", () => {
       const { status, calls } = start();
       expect(status).toBe(0);
-      expect(calls).toMatch(/core install .*plugin activate novamira\neval .*novamira_enable_ai_abilities\(\).*\napache\n$/s);
+      expect(calls).toMatch(/core install [\s\S]*plugin activate novamira\neval [\s\S]*novamira_enable_ai_abilities\(\)[\s\S]*\napache\n$/);
     });
 
     it("can run again: the site stays, and gets the plugin of the image", () => {
