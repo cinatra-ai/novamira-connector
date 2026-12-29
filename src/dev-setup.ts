@@ -15,6 +15,7 @@ import {
   readDevelopmentSite,
   readPersonSite,
   readSavedSite,
+  removeDevelopmentSite,
 } from "./connection";
 import { NovamiraError } from "./failures";
 
@@ -89,9 +90,14 @@ export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<Extens
     try {
       const password = newPassword(helpers, version);
       if (!password) return { status: "error", reason: "the site gave no application password" };
-      if (!(await connectDevelopmentSite({ siteUrl, userName: USER, password }, version, deps))) return CHANGED;
+      await connectDevelopmentSite({ siteUrl, userName: USER, password }, version, deps);
+      // The saved connection uses the new password from here on, also when the next look fails.
       unused = development?.version;
-      return { status: "created", siteUrl };
+      if (!(await readPersonSite(deps))) return { status: "created", siteUrl };
+      // A person has saved one by now: that one stays and this one goes. A person who saves later removes this one.
+      unused = version;
+      await removeDevelopmentSite(deps);
+      return CHANGED;
     } finally {
       if (unused && !removePassword(helpers, unused)) {
         ctx.log(`an application password of the development setup is left in WordPress (${passwordName(unused)})`);
@@ -99,6 +105,6 @@ export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<Extens
     }
   } catch (error) {
     // Only the fixed texts of this connector: another error can carry anything.
-    return { status: "error", reason: error instanceof NovamiraError ? error.message : "the connection could not be saved" };
+    return { status: "error", reason: error instanceof NovamiraError ? error.message : "the connection could not be read or saved" };
   }
 }

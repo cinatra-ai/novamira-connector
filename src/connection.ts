@@ -116,17 +116,15 @@ export async function connectSite(input: SiteLogin): Promise<void> {
   await removeSite(DEVELOPMENT_KEY, deps).catch(() => undefined);
 }
 
-/**
- * Saves the connection of the development setup, only when the site has accepted
- * the login. False when a person has saved one by then: that one stays and this
- * one is removed. A person who saves later removes this one.
- */
-export async function connectDevelopmentSite(login: SiteLogin, version: string, deps: NovamiraDeps): Promise<boolean> {
+/** Saves the connection of the development setup, only when the site has accepted the login. */
+export async function connectDevelopmentSite(login: SiteLogin, version: string, deps: NovamiraDeps): Promise<void> {
   await verifyLogin(login);
   await saveSite(DEVELOPMENT_KEY, login, version, deps);
-  if (!(await readPersonSite(deps))) return true;
+}
+
+/** Removes the connection of the development setup. */
+export async function removeDevelopmentSite(deps: NovamiraDeps): Promise<void> {
   await removeSite(DEVELOPMENT_KEY, deps);
-  return false;
 }
 
 /** Asks the site again with the saved login, or that of the given site. Throws when the site does not accept it. */

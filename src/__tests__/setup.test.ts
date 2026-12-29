@@ -320,9 +320,19 @@ describe("the connection of the development setup", () => {
     });
   });
 
-  it("stays behind the one a person saved when it cannot be removed, and both go on disconnect", async () => {
-    fails = (entry) => entry === "delete settings:development-connection";
+  it("goes on disconnect, with its password", async () => {
+    await expect(disconnectNovamiraAction()).rejects.toThrow(`${SETUP}?notice=disconnected`);
+    expect(stored.size).toBe(0);
+  });
+
+  it.each([
+    ["its password is gone", "delete settings:development-connection", false],
+    ["its password is still there", "delete secrets:application-password:dev", true],
+  ])("stays behind the one a person saved when it cannot be removed and %s, and both go on disconnect", async (_case, refused, kept) => {
+    fails = (entry) => entry === refused;
     await expect(connectNovamiraAction(form())).rejects.toThrow(`${SETUP}?notice=connected`);
+    expect(stored.get("settings:development-connection")).toEqual(development);
+    expect(stored.has("secrets:application-password:dev")).toBe(kept);
     await expect(checkNovamiraAction()).resolves.toEqual({ ok: true });
     expect(site.requests.at(-1)?.url).toContain("https://site.example/");
     fails = () => false;

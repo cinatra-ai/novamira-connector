@@ -14,6 +14,8 @@ let site: ReturnType<typeof createSite>;
 let stored: Map<string, unknown>;
 let log: string[];
 let commands: string[][];
+/** The addresses it asked whether they answer. */
+let probed: string[];
 /** The application passwords in WordPress. */
 let onSite: Array<{ uuid: string; name: string; password: string }>;
 /** What each part of the machine answers. */
@@ -21,6 +23,7 @@ let running: boolean;
 let answers: boolean;
 let address: { code: number; out: string };
 let create: (password: string) => { code: number; out: string };
+let listing: number;
 let removal: { code: number; out: string };
 /** Runs before and after each access to the host, and at the look whether the site answers. */
 let before: (access: string) => void;
@@ -47,7 +50,7 @@ function wordpress(argv: string[]): { code: number; out: string } {
     onSite.push({ uuid: crypto.randomUUID(), name: subject!, password });
     return create(password);
   }
-  if (verb === "list") return { code: 0, out: ["PHP Warning: something", "uuid,name", ...onSite.map(({ uuid, name }) => `${uuid},${name}`), ""].join("\n") };
+  if (verb === "list") return { code: listing, out: ["PHP Warning: something", "uuid,name", ...onSite.map(({ uuid, name }) => `${uuid},${name}`), ""].join("\n") };
   if (removal.code === 0) onSite = onSite.filter(({ uuid }) => uuid !== subject);
   return removal;
 }
@@ -63,7 +66,7 @@ const start = (ports: Record<string, unknown> = { settings: store("settings"), s
         return argv[0] === "printenv" ? address : wordpress(argv);
       },
       isLocalhostUrl: (url: string) => /^http:\/\/localhost(:|$)/.test(url),
-      probeHttpReachableWithRetry: () => access("probe", () => answers),
+      probeHttpReachableWithRetry: (url: string) => (probed.push(url), access("probe", () => answers)),
     },
   } as never);
 
@@ -89,11 +92,13 @@ beforeEach(() => {
   stored = new Map();
   log = [];
   commands = [];
+  probed = [];
   onSite = [];
   running = true;
   answers = true;
   address = { code: 0, out: `${URL}\n\n` };
   create = (password) => ({ code: 0, out: `${password}\n\nPHP Warning: something\n` });
+  listing = 0;
   removal = { code: 0, out: "Success: Deleted 1 of 1 application password.\n" };
   before = after = () => undefined;
   vi.stubGlobal("fetch", site.fetch);
@@ -110,6 +115,7 @@ describe("the development setup", () => {
 
   it("connects the site with a new application password", async () => {
     expect(await start()).toEqual({ status: "created", siteUrl: URL });
+    expect(probed).toEqual([URL]);
     const { version } = connection()!;
     expect(Object.fromEntries(stored)).toEqual({
       "settings:development-connection": { siteUrl: URL, userName: "admin", version },
@@ -194,6 +200,47 @@ describe("the development setup", () => {
     expect(site.requests.filter(({ url }) => !url.startsWith(URL))).toEqual([]);
   });
 
+  it("removes its new password in WordPress when a person saved a connection and its own cannot be removed", async () => {
+    after = (entry) => void (entry.startsWith("set settings:") && personSaves());
+    before = refuse("delete secrets:");
+    expect(await start()).toEqual({ status: "error", reason: "the connection could not be read or saved" });
+    expect(stored.get("settings:connection")).toEqual(THEIRS);
+    expect(mints()).toBe(1);
+    expect(onSite).toEqual([]);
+  });
+
+  it.each([
+    ["the first connection", false],
+    ["a renewed connection", true],
+  ])("keeps the password of %s when the look for one of a person fails after the save", async (_case, renewed) => {
+    if (renewed) {
+      await start();
+      stored.delete(`secrets:application-password:${connection()!.version}`);
+    }
+    const made = mints() + 1;
+    let isSaved = false;
+    let failed = 0;
+    after = (entry) => void (isSaved ||= entry.startsWith("set settings:"));
+    before = (entry) => {
+      if (!isSaved || failed || entry !== "get settings:connection") return;
+      failed += 1;
+      throw new Error("the host refused");
+    };
+    expect(await start()).toEqual({ status: "error", reason: "the connection could not be read or saved" });
+    expect(failed).toBe(1);
+    const { version } = connection()!;
+    const entries = {
+      "settings:development-connection": { siteUrl: URL, userName: "admin", version },
+      [`secrets:application-password:${version}`]: PASSWORDS[made - 1],
+    };
+    expect(Object.fromEntries(stored)).toEqual(entries);
+    expect(passwords()).toEqual([PASSWORDS[made - 1]]);
+    // So the next start has nothing to repair.
+    expect(await start()).toEqual({ status: "already-wired", siteUrl: URL });
+    expect(mints()).toBe(made);
+    expect(Object.fromEntries(stored)).toEqual(entries);
+  });
+
   it("never asks another site, and does not report this one, when a person switches during the check", async () => {
     await start();
     const asked = site.requests.length;
@@ -245,8 +292,11 @@ describe("the development setup", () => {
     expect(stored.size).toBe(0);
   });
 
-  it("says in the log when a password it does not use is left in WordPress", async () => {
-    removal = { code: 1, out: "Error: a word of the site" };
+  it.each([
+    ["be removed", () => (removal = { code: 1, out: "Error: a word of the site" })],
+    ["be looked for", () => (listing = 1)],
+  ])("says in the log when a password it does not use cannot %s in WordPress", async (_case, fail) => {
+    fail();
     site.initialize = forbidden;
     expect(await start()).toMatchObject({ status: "error", reason: expect.stringContaining("may not use Novamira") });
     expect(log).toEqual([expect.stringMatching(/application password .* is left in WordPress/)]);
@@ -254,14 +304,17 @@ describe("the development setup", () => {
   });
 
   it.each([
-    ["no owner of the installation", "skipped", () => start({})],
-    ["only one of the two ports", "skipped", () => start({ settings: store("settings") })],
-    ["no running site", "skipped", () => ((running = false), start())],
-    ["a site that does not answer", "skipped", () => ((answers = false), start())],
-    ["a site address on another machine", "error", () => ((address.out = "https://site.example"), start())],
-    ["a site without an address", "error", () => ((address.code = 1), start())],
-  ])("asks the site for nothing with %s", async (_case, status, run) => {
+    ["no owner of the installation", "skipped", [], () => start({})],
+    ["no port for secrets", "skipped", [], () => start({ settings: store("settings") })],
+    ["no port for settings", "skipped", [], () => start({ secrets: store("secrets") })],
+    ["no running site", "skipped", [], () => ((running = false), start())],
+    ["a site that does not answer", "skipped", [URL], () => ((answers = false), start())],
+    ["a site address on another machine", "error", [], () => ((address.out = "https://site.example"), start())],
+    ["a site without an address", "error", [], () => ((address.code = 1), start())],
+  ])("asks the site for nothing with %s", async (_case, status, looks, run) => {
     expect(await run()).toMatchObject({ status });
+    // Only an address on this machine is asked, and only whether it answers.
+    expect(probed).toEqual(looks);
     expect(mints()).toBe(0);
     expect(site.fetch).not.toHaveBeenCalled();
     expect(stored.size).toBe(0);
@@ -274,7 +327,7 @@ describe("the development setup", () => {
     };
     onSite = [];
     statuses.push(await start());
-    expect(statuses.at(-1)).toEqual({ status: "error", reason: "the connection could not be saved" });
+    expect(statuses.at(-1)).toEqual({ status: "error", reason: "the connection could not be read or saved" });
     for (const password of PASSWORDS) expect(JSON.stringify([statuses, log])).not.toContain(password);
   });
 
