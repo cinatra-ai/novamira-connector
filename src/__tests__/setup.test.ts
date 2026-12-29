@@ -297,6 +297,40 @@ describe("the other actions", () => {
   });
 });
 
+describe("the connection of the development setup", () => {
+  const development = { siteUrl: "http://localhost:8090", userName: "admin", version: "dev" };
+  beforeEach(() => {
+    stored = new Map<string, unknown>([
+      ["settings:development-connection", development],
+      ["secrets:application-password:dev", "development"],
+    ]);
+  });
+
+  it("is used and shown as long as no person saved one", async () => {
+    await expect(checkNovamiraAction()).resolves.toEqual({ ok: true });
+    expect(site.requests.at(-1)?.url).toContain("http://localhost:8090/");
+    expect(renderToStaticMarkup(await NovamiraSetupPage({}))).toContain("http://localhost:8090");
+  });
+
+  it("gives way to the one a person saves, and nothing of it stays", async () => {
+    await expect(connectNovamiraAction(form())).rejects.toThrow(`${SETUP}?notice=connected`);
+    expect(Object.fromEntries(stored)).toEqual({
+      "settings:connection": expect.objectContaining({ siteUrl: "https://site.example" }),
+      [`secrets:application-password:${saved()!.version}`]: PASSWORD,
+    });
+  });
+
+  it("stays behind the one a person saved when it cannot be removed, and both go on disconnect", async () => {
+    fails = (entry) => entry === "delete settings:development-connection";
+    await expect(connectNovamiraAction(form())).rejects.toThrow(`${SETUP}?notice=connected`);
+    await expect(checkNovamiraAction()).resolves.toEqual({ ok: true });
+    expect(site.requests.at(-1)?.url).toContain("https://site.example/");
+    fails = () => false;
+    await expect(disconnectNovamiraAction()).rejects.toThrow(`${SETUP}?notice=disconnected`);
+    expect(stored.size).toBe(0);
+  });
+});
+
 describe("the setup page", () => {
   const render = async () => renderToStaticMarkup(await NovamiraSetupPage());
 

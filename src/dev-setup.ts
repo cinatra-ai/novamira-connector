@@ -8,7 +8,14 @@ import type {
   ExtensionDevSetupHelpers,
   ExtensionDevSetupStatus,
 } from "@cinatra-ai/sdk-extensions";
-import { checkSite, connectSite, normalizeSiteUrl, readSavedSite } from "./connection";
+import {
+  checkSite,
+  connectDevelopmentSite,
+  normalizeSiteUrl,
+  readDevelopmentSite,
+  readPersonSite,
+  readSavedSite,
+} from "./connection";
 import { NovamiraError } from "./failures";
 
 const CONTAINER = "cinatra-novamira-1";
@@ -21,13 +28,30 @@ function siteAddress(helpers: ExtensionDevSetupHelpers): string | null {
   return code === 0 && helpers.isLocalhostUrl(url) ? normalizeSiteUrl(url) : null;
 }
 
-/** A new application password of the site, or null. The output also has the messages of wp-cli. */
-function newPassword(helpers: ExtensionDevSetupHelpers): string | null {
-  const { code, out } = helpers.dockerExecCapture(CONTAINER, [
-    "wp", "--path=/var/www/html", "user", "application-password", "create", USER, "cinatra-dev-setup", "--porcelain",
-  ]);
+/** `wp user application-password` in the site. The output also has the messages of wp-cli. */
+const wpPassword = (helpers: ExtensionDevSetupHelpers, verb: string, ...args: string[]) =>
+  helpers.dockerExecCapture(CONTAINER, ["wp", "--path=/var/www/html", "user", "application-password", verb, USER, ...args]);
+
+/** The name of the password in WordPress, one for each connection, so that only its own is ever removed. */
+const passwordName = (version: string) => `cinatra-dev-setup-${version}`;
+
+/** A new application password of the site, or null. */
+function newPassword(helpers: ExtensionDevSetupHelpers, version: string): string | null {
+  const { code, out } = wpPassword(helpers, "create", passwordName(version), "--porcelain");
   return code === 0 ? (/^[A-Za-z0-9]{24}$/m.exec(out)?.[0] ?? null) : null;
 }
+
+/** Removes the password of a connection in WordPress. False when it may still be there. */
+function removePassword(helpers: ExtensionDevSetupHelpers, version: string): boolean {
+  const { code, out } = wpPassword(helpers, "list", "--fields=uuid,name", "--format=csv");
+  if (code !== 0) return false;
+  const line = out.split(/\r?\n/).find((text) => text.endsWith(`,${passwordName(version)}`));
+  if (!line) return true;
+  const uuid = /^[0-9a-f-]{36}(?=,)/.exec(line)?.[0];
+  return uuid !== undefined && wpPassword(helpers, "delete", uuid).code === 0;
+}
+
+const CHANGED: ExtensionDevSetupStatus = { status: "skipped", reason: "another connection was saved meanwhile" };
 
 export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<ExtensionDevSetupStatus> {
   const { settings, secrets, helpers } = ctx;
@@ -39,27 +63,40 @@ export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<Extens
     const siteUrl = siteAddress(helpers);
     if (!siteUrl) return { status: "error", reason: `${CONTAINER} names no address on this machine` };
 
-    const deps = { settings, secrets };
-    const saved = await readSavedSite(deps);
-    if (saved && saved.siteUrl !== siteUrl) return { status: "skipped", reason: "another site is connected" };
     // Apache starts last, so a site that answers is prepared.
-    if (!(await helpers.probeHttpReachableWithRetry(siteUrl))) {
-      return { status: "skipped", reason: `${siteUrl} does not answer yet` };
-    }
-    if (saved) {
+    if (!(await helpers.probeHttpReachableWithRetry(siteUrl))) return { status: "skipped", reason: "the site does not answer yet" };
+
+    const deps = { settings, secrets };
+    const person = await readPersonSite(deps);
+    if (person && person.siteUrl !== siteUrl) return { status: "skipped", reason: "another site is connected" };
+    const development = await readDevelopmentSite(deps);
+    const saved = person ?? development;
+    if (saved?.siteUrl === siteUrl) {
       try {
-        await checkSite(deps);
-        return { status: "already-wired", siteUrl };
+        // The connection read above, so no other site is asked when a person switches now.
+        await checkSite(saved, deps);
+        return (await readSavedSite(deps))?.version === saved.version ? { status: "already-wired", siteUrl } : CHANGED;
       } catch (error) {
-        // The site was made new, or the password is gone. Any other failure is no reason for a new password.
-        const renew = error instanceof NovamiraError && ["wrong-password", "connection-changed"].includes(error.code);
+        // The site was made new, or the password is gone. Any other failure is no reason for a new password,
+        // and the connection of a person is theirs to renew.
+        const renew = !person && error instanceof NovamiraError && ["wrong-password", "connection-changed"].includes(error.code);
         if (!renew) throw error;
       }
     }
-    const password = newPassword(helpers);
-    if (!password) return { status: "error", reason: "the site gave no application password" };
-    await connectSite({ siteUrl, userName: USER, password }, deps, saved?.version ?? null);
-    return { status: "created", siteUrl };
+
+    const version = crypto.randomUUID();
+    let unused: string | undefined = version;
+    try {
+      const password = newPassword(helpers, version);
+      if (!password) return { status: "error", reason: "the site gave no application password" };
+      if (!(await connectDevelopmentSite({ siteUrl, userName: USER, password }, version, deps))) return CHANGED;
+      unused = development?.version;
+      return { status: "created", siteUrl };
+    } finally {
+      if (unused && !removePassword(helpers, unused)) {
+        ctx.log(`an application password of the development setup is left in WordPress (${passwordName(unused)})`);
+      }
+    }
   } catch (error) {
     // Only the fixed texts of this connector: another error can carry anything.
     return { status: "error", reason: error instanceof NovamiraError ? error.message : "the connection could not be saved" };

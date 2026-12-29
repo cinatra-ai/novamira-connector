@@ -17,7 +17,7 @@ The project name, the container names and the port differ from those of the Word
 
 ## Connect Cinatra
 
-A development start of Cinatra connects this site by itself (`src/dev-setup.ts`, named in `cinatra.devSetup`). It needs the container `cinatra-novamira-1` and an owner of the Cinatra installation, so it works from the first start after the first administrator has signed up. It follows another `NOVAMIRA_DEV_HTTP_PORT`, but not another container prefix. It makes an application password named `cinatra-dev-setup` for `admin`, and makes a new one only when the site refuses the saved one. It never replaces a connection to another site. After a disconnect on the setup page, the next start connects the site again while it runs.
+A development start of Cinatra connects this site by itself (`src/dev-setup.ts`, named in `cinatra.devSetup`). It needs the container `cinatra-novamira-1` and an owner of the Cinatra installation, so it works from the first start after the first administrator has signed up. It follows another `NOVAMIRA_DEV_HTTP_PORT`, but not another container prefix. It makes an application password for `admin` whose name starts with `cinatra-dev-setup-`, and makes a new one only when the site refuses the saved one, the saved one is gone or the port changed. It removes the old one, and one it could not save. It never replaces a connection that a person saved, also not one to this site. A connection saved or removed on the setup page leaves the password of the development setup in WordPress. After a disconnect on the setup page, the next start connects the site again while it runs.
 
 By hand:
 
