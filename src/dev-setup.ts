@@ -100,11 +100,11 @@ export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<Extens
       return CHANGED;
     } finally {
       if (unused && !removePassword(helpers, unused)) {
-        ctx.log(`an application password of the development setup is left in WordPress (${passwordName(unused)})`);
+        ctx.log(`an application password of the development setup may be left in WordPress (${passwordName(unused)})`);
       }
     }
   } catch (error) {
     // Only the fixed texts of this connector: another error can carry anything.
-    return { status: "error", reason: error instanceof NovamiraError ? error.message : "the connection could not be read or saved" };
+    return { status: "error", reason: error instanceof NovamiraError ? error.message : "the connection could not be read or changed" };
   }
 }

@@ -70,6 +70,7 @@ const start = (ports: Record<string, unknown> = { settings: store("settings"), s
     },
   } as never);
 
+const WP = ["cinatra-novamira-1", "wp", "--path=/var/www/html", "user", "application-password"];
 const mints = () => commands.filter((argv) => argv.includes("create")).length;
 const connection = () =>
   stored.get("settings:development-connection") as { siteUrl: string; userName: string; version: string } | undefined;
@@ -122,6 +123,10 @@ describe("the development setup", () => {
       [`secrets:application-password:${version}`]: PASSWORDS[0],
     });
     expect(login()).toBe(basic(PASSWORDS[0]!));
+    expect(commands).toEqual([
+      ["cinatra-novamira-1", "printenv", "NOVAMIRA_DEV_URL"],
+      [...WP, "create", "admin", `cinatra-dev-setup-${version}`, "--porcelain"],
+    ]);
     expect(onSite).toMatchObject([{ name: `cinatra-dev-setup-${version}`, password: PASSWORDS[0] }]);
   });
 
@@ -130,6 +135,7 @@ describe("the development setup", () => {
     const before = Object.fromEntries(stored);
     expect(await start()).toEqual({ status: "already-wired", siteUrl: URL });
     expect(Object.fromEntries(stored)).toEqual(before);
+    expect(passwords()).toEqual([PASSWORDS[0]]);
     expect(mints()).toBe(1);
   });
 
@@ -157,7 +163,12 @@ describe("the development setup", () => {
   it("connects again when the password of the saved connection is gone, and removes the old one in WordPress", async () => {
     await start();
     stored.delete(`secrets:application-password:${connection()!.version}`);
+    const { uuid } = onSite[0]!;
     expect(await start()).toEqual({ status: "created", siteUrl: URL });
+    expect(commands.slice(-2)).toEqual([
+      [...WP, "list", "admin", "--fields=uuid,name", "--format=csv"],
+      [...WP, "delete", "admin", uuid],
+    ]);
     expect(passwords()).toEqual([PASSWORDS[1]]);
   });
 
@@ -203,7 +214,7 @@ describe("the development setup", () => {
   it("removes its new password in WordPress when a person saved a connection and its own cannot be removed", async () => {
     after = (entry) => void (entry.startsWith("set settings:") && personSaves());
     before = refuse("delete secrets:");
-    expect(await start()).toEqual({ status: "error", reason: "the connection could not be read or saved" });
+    expect(await start()).toEqual({ status: "error", reason: "the connection could not be read or changed" });
     expect(stored.get("settings:connection")).toEqual(THEIRS);
     expect(mints()).toBe(1);
     expect(onSite).toEqual([]);
@@ -226,7 +237,7 @@ describe("the development setup", () => {
       failed += 1;
       throw new Error("the host refused");
     };
-    expect(await start()).toEqual({ status: "error", reason: "the connection could not be read or saved" });
+    expect(await start()).toEqual({ status: "error", reason: "the connection could not be read or changed" });
     expect(failed).toBe(1);
     const { version } = connection()!;
     const entries = {
@@ -299,8 +310,9 @@ describe("the development setup", () => {
     fail();
     site.initialize = forbidden;
     expect(await start()).toMatchObject({ status: "error", reason: expect.stringContaining("may not use Novamira") });
-    expect(log).toEqual([expect.stringMatching(/application password .* is left in WordPress/)]);
+    expect(log).toEqual([expect.stringMatching(/application password .* may be left in WordPress/)]);
     expect(log[0]).not.toContain("a word of the site");
+    expect(log[0]).not.toContain(PASSWORDS[0]);
   });
 
   it.each([
@@ -327,12 +339,16 @@ describe("the development setup", () => {
     };
     onSite = [];
     statuses.push(await start());
-    expect(statuses.at(-1)).toEqual({ status: "error", reason: "the connection could not be read or saved" });
+    expect(statuses.at(-1)).toEqual({ status: "error", reason: "the connection could not be read or changed" });
     for (const password of PASSWORDS) expect(JSON.stringify([statuses, log])).not.toContain(password);
   });
 
-  it("names no word of the site when the site does not answer", async () => {
-    answers = false;
-    expect(await start()).toEqual({ status: "skipped", reason: "the site does not answer yet" });
+  it("names no word of the site when its address is refused or not readable", async () => {
+    address = { code: 0, out: "https://a-word-of-the-site.example" };
+    const refused = await start();
+    address = { code: 1, out: "a-word-of-the-site" };
+    for (const status of [refused, await start()]) {
+      expect(status).toEqual({ status: "error", reason: "cinatra-novamira-1 names no address on this machine" });
+    }
   });
 });
