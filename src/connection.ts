@@ -1,9 +1,10 @@
 // The one site this connector is connected to. A saved connection is one unit:
 // the settings hold the address, the user name and a version, and the secrets
 // hold the password under a key that carries this version. So a password can
-// never be used with the address of another connection.
+// never be used with the address of another connection. The ports of the host are
+// a parameter for the development setup, which gets its own for each run.
 
-import { getNovamiraDeps } from "./deps";
+import { getNovamiraDeps, type NovamiraDeps } from "./deps";
 import { NovamiraError } from "./failures";
 import { verifyLogin, type SiteLogin } from "./site";
 
@@ -36,8 +37,8 @@ export function normalizeSiteUrl(input: string): string {
   return url.origin + url.pathname.replace(WORDPRESS_ROUTE, "").replace(/\/+$/, "");
 }
 
-export async function readSavedSite(): Promise<SavedSite | null> {
-  return getNovamiraDeps().settings.get<SavedSite>(CONNECTION_KEY);
+export async function readSavedSite(deps: NovamiraDeps = getNovamiraDeps()): Promise<SavedSite | null> {
+  return deps.settings.get<SavedSite>(CONNECTION_KEY);
 }
 
 /** Whether the password of a saved site is still there. A disconnect that failed halfway can leave the address alone. */
@@ -46,10 +47,10 @@ export async function hasPassword(site: SavedSite): Promise<boolean> {
 }
 
 /** The saved login. Throws when none is saved or its own password is gone. */
-export async function requireLogin(): Promise<SiteLogin> {
-  const site = await readSavedSite();
+export async function requireLogin(deps: NovamiraDeps = getNovamiraDeps()): Promise<SiteLogin> {
+  const site = await readSavedSite(deps);
   if (!site) throw new NovamiraError("not-connected");
-  const password = await getNovamiraDeps().secrets.get(passwordKey(site.version));
+  const password = await deps.secrets.get(passwordKey(site.version));
   if (!password) throw new NovamiraError("connection-changed");
   return { siteUrl: site.siteUrl, userName: site.userName, password };
 }
@@ -57,9 +58,15 @@ export async function requireLogin(): Promise<SiteLogin> {
 /**
  * Saves the connection only when the site has accepted the login. The new password is stored beside the old one, then one write of the
  * settings switches to the new connection, then the old password is removed. A
- * failure before the switch leaves the old connection as it was.
+ * failure before the switch leaves the old connection as it was. With
+ * `replaces`, the version read before (null for none), another connection that
+ * was saved since then stays and the call fails.
  */
-export async function connectSite(input: SiteLogin): Promise<void> {
+export async function connectSite(
+  input: SiteLogin,
+  deps: NovamiraDeps = getNovamiraDeps(),
+  replaces?: string | null,
+): Promise<void> {
   const siteUrl = normalizeSiteUrl(input.siteUrl);
   const userName = input.userName.trim();
   const password = input.password.trim();
@@ -67,16 +74,17 @@ export async function connectSite(input: SiteLogin): Promise<void> {
 
   await verifyLogin({ siteUrl, userName, password });
 
-  const { settings, secrets } = getNovamiraDeps();
+  const { settings, secrets } = deps;
   const version = crypto.randomUUID();
   let old: SavedSite | null = null;
   try {
     await secrets.set(passwordKey(version), password);
-    old = await readSavedSite();
+    old = await readSavedSite(deps);
+    if (replaces !== undefined && (old?.version ?? null) !== replaces) throw new NovamiraError("connection-changed");
     await settings.set<SavedSite>(CONNECTION_KEY, { siteUrl, userName, version });
   } catch (error) {
     // The host can fail after it has stored the value, so the settings decide.
-    if ((await readSavedSite())?.version !== version) {
+    if ((await readSavedSite(deps))?.version !== version) {
       await secrets.delete(passwordKey(version)).catch(() => undefined);
       throw error;
     }
@@ -86,8 +94,8 @@ export async function connectSite(input: SiteLogin): Promise<void> {
 }
 
 /** Asks the site again with the saved login. Throws when the site does not accept it. */
-export async function checkSite(): Promise<void> {
-  await verifyLogin(await requireLogin());
+export async function checkSite(deps?: NovamiraDeps): Promise<void> {
+  await verifyLogin(await requireLogin(deps));
 }
 
 /**

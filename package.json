@@ -17,6 +17,7 @@
     "./register": "./src/register.ts",
     "./actions": "./src/actions.ts",
     "./setup-page": "./src/setup-page.tsx",
+    "./src/dev-setup": "./src/dev-setup.ts",
     "./package.json": "./package.json"
   },
   "scripts": {
@@ -61,11 +62,12 @@
     "dependencies": [],
     "serverEntry": "./register",
     "devServices": "./cinatra/dev/services/compose.yml",
+    "devSetup": "./src/dev-setup",
     "requestedHostPorts": [
       "settings",
       "secrets"
     ],
-    "sdkAbiRange": "^2",
+    "sdkAbiRange": "^2.25.0",
     "consumes": [],
     "mcpPrimitivePrefixes": [],
     "connectionKeys": [
