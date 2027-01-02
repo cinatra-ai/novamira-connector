@@ -110,7 +110,7 @@ beforeEach(() => {
       : wrongPassword();
   stored = new Map();
   before = after = () => undefined;
-  register({ settings, secrets: port("secrets") } as never);
+  register({ settings, secrets: port("secrets"), capabilities: { registerProvider: () => undefined } } as never);
   commands = [];
   probed = [];
   onSite = [];

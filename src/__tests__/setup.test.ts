@@ -12,6 +12,7 @@ import { createSite, forbidden, PASSWORD, wrongPassword } from "./fixtures/site"
 
 const SETUP = "redirect:/connectors/cinatra-ai/novamira-connector/setup";
 
+const capabilities = { registerProvider: () => undefined };
 let site: ReturnType<typeof createSite>;
 /** Every write of the connector to the host, in order. */
 let writes: string[];
@@ -96,7 +97,7 @@ beforeEach(() => {
   beforeSecretDelete = null;
   vi.stubGlobal("fetch", site.fetch);
   vi.mocked(requireExtensionAction).mockReset().mockResolvedValue(undefined);
-  register({ settings: store("settings"), secrets: store("secrets") } as never);
+  register({ settings: store("settings"), secrets: store("secrets"), capabilities } as never);
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -424,6 +425,7 @@ describe("the setup page", () => {
     register({
       settings: { get: () => Promise.reject(new Error("down")) },
       secrets: store("secrets"),
+      capabilities,
     } as never);
     expect(await render()).toContain("Could not load the Novamira connection.");
   });

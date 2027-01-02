@@ -64,6 +64,7 @@
     "devServices": "./cinatra/dev/services/compose.yml",
     "devSetup": "./src/dev-setup",
     "requestedHostPorts": [
+      "capabilities",
       "settings",
       "secrets"
     ],
