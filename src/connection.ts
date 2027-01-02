@@ -1,9 +1,11 @@
 // The one site this connector is connected to. A saved connection is one unit:
 // the settings hold the address, the user name and a version, and the secrets
 // hold the password under a key that carries this version. So a password can
-// never be used with the address of another connection.
+// never be used with the address of another connection. The settings are only
+// written and deleted while they still hold what was read before, so that a
+// connection saved meanwhile is never replaced or removed by accident.
 
-import { getNovamiraDeps } from "./deps";
+import { getNovamiraDeps, type NovamiraDeps } from "./deps";
 import { NovamiraError } from "./failures";
 import { verifyLogin, type SiteLogin } from "./site";
 
@@ -12,7 +14,8 @@ export const PACKAGE_NAME = "@cinatra-ai/novamira-connector";
 const CONNECTION_KEY = "connection";
 const passwordKey = (version: string) => `application-password:${version}`;
 
-export type SavedSite = { siteUrl: string; userName: string; version: string };
+/** `development` marks the connection that the development setup made. One that a person saves has no such mark. */
+export type SavedSite = { siteUrl: string; userName: string; version: string; development?: true };
 
 // What a person may copy along with the address: the login, the admin area or the endpoint.
 const WORDPRESS_ROUTE = /\/(wp-login\.php|(wp-admin|wp-json)(\/.*)?)$/;
@@ -36,8 +39,8 @@ export function normalizeSiteUrl(input: string): string {
   return url.origin + url.pathname.replace(WORDPRESS_ROUTE, "").replace(/\/+$/, "");
 }
 
-export async function readSavedSite(): Promise<SavedSite | null> {
-  return getNovamiraDeps().settings.get<SavedSite>(CONNECTION_KEY);
+export async function readSavedSite(deps: NovamiraDeps = getNovamiraDeps()): Promise<SavedSite | null> {
+  return deps.settings.get<SavedSite>(CONNECTION_KEY);
 }
 
 /** Whether the password of a saved site is still there. A disconnect that failed halfway can leave the address alone. */
@@ -45,66 +48,99 @@ export async function hasPassword(site: SavedSite): Promise<boolean> {
   return (await getNovamiraDeps().secrets.get(passwordKey(site.version))) !== null;
 }
 
-/** The saved login. Throws when none is saved or its own password is gone. */
-export async function requireLogin(): Promise<SiteLogin> {
-  const site = await readSavedSite();
+/** The login of a saved site. Throws when none is given or its own password is gone. */
+async function loginOf(site: SavedSite | null, deps: NovamiraDeps): Promise<SiteLogin> {
   if (!site) throw new NovamiraError("not-connected");
-  const password = await getNovamiraDeps().secrets.get(passwordKey(site.version));
+  const password = await deps.secrets.get(passwordKey(site.version));
   if (!password) throw new NovamiraError("connection-changed");
   return { siteUrl: site.siteUrl, userName: site.userName, password };
 }
 
+/** The saved login. Throws when none is saved or its own password is gone. */
+export async function requireLogin(): Promise<SiteLogin> {
+  const deps = getNovamiraDeps();
+  return loginOf(await readSavedSite(deps), deps);
+}
+
 /**
- * Saves the connection only when the site has accepted the login. The new password is stored beside the old one, then one write of the
- * settings switches to the new connection, then the old password is removed. A
- * failure before the switch leaves the old connection as it was.
+ * Stores an accepted login in the place of `expected`. The new password is stored
+ * beside the old one, then one write of the settings switches to the new
+ * connection, then the old password is removed. False when something else stands
+ * there by then: that stays, and the new password goes.
  */
+async function saveSite(site: SavedSite, password: string, expected: SavedSite | null, deps: NovamiraDeps): Promise<boolean> {
+  const { settings, secrets } = deps;
+  let saved: boolean;
+  try {
+    await secrets.set(passwordKey(site.version), password);
+    saved = await settings.compareAndSet!(CONNECTION_KEY, expected, site);
+  } catch (error) {
+    // The host can fail after it has stored the value, so the settings decide.
+    if ((await readSavedSite(deps))?.version !== site.version) {
+      await secrets.delete(passwordKey(site.version)).catch(() => undefined);
+      throw error;
+    }
+    saved = true;
+  }
+  // Whether the new connection is saved or not, a failure here only leaves an unused password.
+  const unused = saved ? expected?.version : site.version;
+  if (unused) await secrets.delete(passwordKey(unused)).catch(() => undefined);
+  return saved;
+}
+
+/** Saves the connection of a person, only when the site has accepted the login. It takes the place of whatever is saved. */
 export async function connectSite(input: SiteLogin): Promise<void> {
   const siteUrl = normalizeSiteUrl(input.siteUrl);
   const userName = input.userName.trim();
   const password = input.password.trim();
-  if (!userName || userName.includes(":") || !password) throw new NovamiraError("invalid-credentials");
+  // The host cannot compare a setting that holds a zero character, so such a connection could not be removed again.
+  if (!userName || /[:\0]/.test(userName) || !password) throw new NovamiraError("invalid-credentials");
 
   await verifyLogin({ siteUrl, userName, password });
 
-  const { settings, secrets } = getNovamiraDeps();
-  const version = crypto.randomUUID();
-  let old: SavedSite | null = null;
-  try {
-    await secrets.set(passwordKey(version), password);
-    old = await readSavedSite();
-    await settings.set<SavedSite>(CONNECTION_KEY, { siteUrl, userName, version });
-  } catch (error) {
-    // The host can fail after it has stored the value, so the settings decide.
-    if ((await readSavedSite())?.version !== version) {
-      await secrets.delete(passwordKey(version)).catch(() => undefined);
-      throw error;
-    }
+  const deps = getNovamiraDeps();
+  const site = { siteUrl, userName, version: crypto.randomUUID() };
+  // Another writer can come between the read and the write, so read again. A few times only: a host that
+  // refuses the same value again is not waited for.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (await saveSite(site, password, await readSavedSite(deps), deps)) return;
   }
-  // The new connection is saved, whatever becomes of the unused old password.
-  if (old) await secrets.delete(passwordKey(old.version)).catch(() => undefined);
+  throw new NovamiraError("connector-error");
 }
 
-/** Asks the site again with the saved login. Throws when the site does not accept it. */
-export async function checkSite(): Promise<void> {
-  await verifyLogin(await requireLogin());
+/**
+ * Saves the connection of the development setup in the place of `expected`, which
+ * is nothing or an earlier one of the setup. False when something else was saved
+ * meanwhile.
+ */
+export async function connectDevelopmentSite(
+  login: SiteLogin,
+  version: string,
+  expected: SavedSite | null,
+  deps: NovamiraDeps,
+): Promise<boolean> {
+  await verifyLogin(login);
+  const site: SavedSite = { siteUrl: login.siteUrl, userName: login.userName, version, development: true };
+  return saveSite(site, login.password, expected, deps);
+}
+
+/** Asks the site again with the saved login, or that of the given one. Throws when the site does not accept it. */
+export async function checkSite(site?: SavedSite, deps: NovamiraDeps = getNovamiraDeps()): Promise<void> {
+  await verifyLogin(await loginOf(site ?? (await readSavedSite(deps)), deps));
 }
 
 /**
  * Removes the connection it finds. The password goes first: after a failure
- * the address is left, and a second try removes the rest. When another
- * connection stands there by then, it stays and the call fails. The host has no
- * delete with a condition, so one saved between that last look and the delete
- * is still lost.
+ * the address is left, and a second try removes the rest. The address is removed
+ * only while it is still the one found. A connection saved meanwhile stays and
+ * the call fails.
  */
 export async function disconnectSite(): Promise<void> {
-  const { settings, secrets } = getNovamiraDeps();
-  const site = await readSavedSite();
+  const deps = getNovamiraDeps();
+  const site = await readSavedSite(deps);
   if (!site) return;
-  await secrets.delete(passwordKey(site.version));
-  const current = await readSavedSite();
-  // Another disconnect was faster. A delete now could hit a newer connection.
-  if (!current) return;
-  if (current.version !== site.version) throw new NovamiraError("connection-changed");
-  await settings.delete(CONNECTION_KEY);
+  await deps.secrets.delete(passwordKey(site.version));
+  if (await deps.settings.compareAndSet!(CONNECTION_KEY, site, null)) return;
+  // Nothing there means that another disconnect was faster.
+  if (await readSavedSite(deps)) throw new NovamiraError("connection-changed");
 }
