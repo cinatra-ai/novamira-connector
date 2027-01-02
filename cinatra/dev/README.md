@@ -17,7 +17,11 @@ The project name, the container names and the port differ from those of the Word
 
 ## Connect Cinatra
 
-Connect the site by hand:
+A development start of Cinatra connects this site (`src/dev-setup.ts`, named in `cinatra.devSetup`). It needs the running container `cinatra-novamira-1` and an owner of the Cinatra installation, so it works from the first start after the first administrator has signed up. It follows another `NOVAMIRA_DEV_HTTP_PORT`, but not another container prefix. It makes an application password for `admin` whose name starts with `cinatra-dev-setup-`. The next start checks the saved login and changes nothing. It makes a new password only when the site refuses the saved one, the saved one is gone or the port changed. It never replaces a connection that a person saved, also not one to this site.
+
+The development setup removes no application password in WordPress. One that it no longer uses, for example after a disconnect, stays until you remove it in the profile of `admin`. After a disconnect, the next start connects the site again while it runs.
+
+By hand:
 
 1. `docker exec cinatra-novamira-1 wp --path=/var/www/html user application-password create admin cinatra --porcelain` prints a new application password.
 2. Enter `http://localhost:8090`, `admin` and this password on the setup page of the connector.
@@ -30,7 +34,7 @@ The versions and checksums are in `cinatra/dev/services/wordpress/Dockerfile`, e
 2. Compare the digest GitHub shows for this file with `shasum -a 256 novamira-<version>.zip`. Change `NOVAMIRA_VERSION` and `NOVAMIRA_SHA256` together, and the version named in this file and in the README of the repository.
 3. Read `Requires at least` and `Requires PHP` in the `novamira.php` of the release. Move the base image when it is too old.
 4. Run `npm test`, then start the site, once on the data of the old version and once after `down -v`.
-5. Test on the site: it becomes healthy; the connector connects with an application password and refuses a wrong one; with the abilities switched off in WordPress the connector says so; the list of abilities still comes with its marks, and one ability that reads gives a result.
+5. Test on the site: it becomes healthy; the connector connects with an application password and refuses a wrong one; a development start of Cinatra connects it, and the next one changes nothing; with the abilities switched off in WordPress the connector says so; the list of abilities still comes with its marks, and one ability that reads gives a result.
 
 ## Measured
 

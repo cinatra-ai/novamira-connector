@@ -1,5 +1,6 @@
 // The setup page and its actions, with the host modules replaced by fixtures.
 
+import { isDeepStrictEqual } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { checkNovamiraAction, connectNovamiraAction, disconnectNovamiraAction } from "../actions";
@@ -22,6 +23,10 @@ let failsAfter: (write: string) => boolean;
 let reads: string[];
 /** Runs once before the settings are written. */
 let beforeSettingsSet: (() => Promise<void>) | null;
+/** Runs once before the settings are deleted. */
+let beforeSettingsDelete: (() => Promise<void>) | null;
+/** Writes and deletes of a setting that have no condition. */
+let unconditional: string[];
 /** Runs once between the reading of the address and of the password. */
 let beforeSecret: (() => Promise<void>) | null;
 /** Runs once before the removal of a password. */
@@ -43,12 +48,30 @@ const store = (port: string) => ({
     return stored.get(`${port}:${key}`) ?? null;
   },
   set: async (key: string, value: unknown) => {
-    if (port === "settings") await beforeSettingsSet?.();
+    if (port === "settings") {
+      unconditional.push(`set ${key}`);
+      await beforeSettingsSet?.();
+    }
     write(`set ${port}:${key}`, () => stored.set(`${port}:${key}`, value));
   },
   delete: async (key: string) => {
     if (port === "secrets") await beforeSecretDelete?.();
+    else {
+      unconditional.push(`delete ${key}`);
+      await beforeSettingsDelete?.();
+    }
     write(`delete ${port}:${key}`, () => stored.delete(`${port}:${key}`));
+  },
+  // The conditional write of the host: JSON content is compared, and null stands for an absent value.
+  compareAndSet: async (key: string, expected: unknown, next: unknown) => {
+    await (next === null ? beforeSettingsDelete : beforeSettingsSet)?.();
+    // A refused write changes nothing, so it is not listed.
+    if (!isDeepStrictEqual(stored.get(`${port}:${key}`) ?? null, expected)) return false;
+    write(`${next === null ? "delete" : "set"} ${port}:${key}`, () => {
+      if (next === null) stored.delete(`${port}:${key}`);
+      else stored.set(`${port}:${key}`, next);
+    });
+    return true;
   },
 });
 
@@ -64,6 +87,8 @@ beforeEach(() => {
   writes = [];
   reads = [];
   beforeSettingsSet = null;
+  beforeSettingsDelete = null;
+  unconditional = [];
   stored = new Map();
   fails = () => false;
   failsAfter = () => false;
@@ -185,6 +210,7 @@ describe("connecting", () => {
     ["invalid-address", { siteAddress: "http://site.example" }],
     ["invalid-credentials", { applicationPassword: " " }],
     ["invalid-credentials", { userName: "a:b" }],
+    ["invalid-credentials", { userName: "admin\u0000" }],
   ])("answers %s without a request", async (code, values) => {
     await expect(connectNovamiraAction(form(values))).resolves.toEqual({ ok: false, code });
     expect(site.fetch).not.toHaveBeenCalled();
@@ -294,6 +320,62 @@ describe("the other actions", () => {
     expect(vi.mocked(requireExtensionAction).mock.calls).toEqual([["@cinatra-ai/novamira-connector", "manage"]]);
     expect(site.fetch).not.toHaveBeenCalled();
     expect(writes).toEqual([]);
+  });
+});
+
+describe("a save and a disconnect against one store", () => {
+  const other = () => form({ siteAddress: "other.example", applicationPassword: "second" });
+  /** Only the new connection and its password are stored. */
+  function expectTheNewOne() {
+    const { siteUrl, version } = saved()!;
+    expect(siteUrl).toBe("https://other.example");
+    expect(Object.fromEntries(stored)).toEqual({
+      "settings:connection": { siteUrl, userName: "admin", version },
+      [`secrets:application-password:${version}`]: "second",
+    });
+  }
+  beforeEach(async () => {
+    await connectNovamiraAction(form()).catch(() => undefined);
+  });
+
+  it("keeps a save that lands right before the disconnect removes the address", async () => {
+    beforeSettingsDelete = async () => {
+      beforeSettingsDelete = null;
+      await connectNovamiraAction(other()).catch(() => undefined);
+    };
+    await expect(disconnectNovamiraAction()).rejects.toThrow(`${SETUP}?error=disconnect-failed`);
+    expectTheNewOne();
+  });
+
+  it("keeps a save that a whole disconnect overtakes", async () => {
+    beforeSettingsSet = async () => {
+      beforeSettingsSet = null;
+      await expect(disconnectNovamiraAction()).rejects.toThrow(`${SETUP}?notice=disconnected`);
+      expect(saved()).toBeUndefined();
+    };
+    await expect(connectNovamiraAction(other())).rejects.toThrow(`${SETUP}?notice=connected`);
+    expect(beforeSettingsSet).toBeNull();
+    expectTheNewOne();
+  });
+
+  it("gives up after a few refused writes and keeps no password of its own", async () => {
+    const keys = [...stored.keys()].sort();
+    let refused = 0;
+    beforeSettingsSet = async () => {
+      // Somebody else saves again before each write.
+      refused += 1;
+      stored.set("settings:connection", { ...saved(), userName: `someone-${refused}` });
+    };
+    await expect(connectNovamiraAction(other())).resolves.toEqual({ ok: false, code: "connector-error" });
+    expect(refused).toBe(3);
+    expect([...stored.keys()].sort()).toEqual(keys);
+  });
+
+  it("writes and deletes the connection only with a condition", async () => {
+    await connectNovamiraAction(other()).catch(() => undefined);
+    await expect(disconnectNovamiraAction()).rejects.toThrow(`${SETUP}?notice=disconnected`);
+    expect(unconditional).toEqual([]);
+    expect(stored.size).toBe(0);
   });
 });
 
